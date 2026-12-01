@@ -4755,6 +4755,10 @@ namespace CubotRedManager.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<bool>("AllowContactImport")
+                        .HasColumnType("boolean")
+                        .HasColumnName("allow_contact_import");
+
                     b.Property<Guid?>("AssignedToTenantUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("assigned_to_tenant_user_id");

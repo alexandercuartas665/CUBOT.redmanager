@@ -18,6 +18,9 @@ public interface IWhatsAppLineService
     /// <summary>Asigna (o desasigna con null) la linea a un usuario de la agencia.</summary>
     Task<WhatsAppLineDto?> AssignAsync(Guid lineId, Guid? tenantUserId, Guid actorUserId, CancellationToken cancellationToken = default);
 
+    /// <summary>Activa o desactiva la importacion de contactos del telefono (solo lineas Evolution).</summary>
+    Task<WhatsAppLineDto?> SetContactImportAsync(Guid lineId, bool allow, Guid actorUserId, CancellationToken cancellationToken = default);
+
     /// <summary>Elimina la linea. Devuelve false si no existe.</summary>
     Task<bool> DeleteAsync(Guid lineId, Guid actorUserId, CancellationToken cancellationToken = default);
 }

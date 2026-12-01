@@ -18,7 +18,8 @@ public sealed record WhatsAppLineDto(
     // === YCloud (solo cuando Provider == YCloud) ===
     string? YCloudPhoneNumberId = null,
     string? YCloudWabaId = null,
-    bool HasYCloudApiKey = false);
+    bool HasYCloudApiKey = false,
+    bool AllowContactImport = false);
 
 public sealed record CreateWhatsAppLineRequest(
     string InstanceName,

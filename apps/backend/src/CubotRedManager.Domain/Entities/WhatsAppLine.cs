@@ -48,4 +48,9 @@ public class WhatsAppLine : TenantEntity
 
     /// <summary>Secreto del webhook de YCloud (cifrado) para validar la firma de eventos entrantes.</summary>
     public string? YCloudWebhookSecretEncrypted { get; set; }
+
+    // === Privacidad ============================================================
+    /// <summary>Si es true se muestra "Importar contactos" (solo Evolution) y se permite leer la agenda
+    /// del telefono. Por defecto false: el dueno de la linea decide si habilita la importacion.</summary>
+    public bool AllowContactImport { get; set; }
 }

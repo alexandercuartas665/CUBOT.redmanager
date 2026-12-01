@@ -358,6 +358,10 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         {
             return new LineContactsResult(false, Array.Empty<LineContactDto>(), "Solo se importan contactos de lineas Evolution (telefono conectado por QR).");
         }
+        if (!line.AllowContactImport)
+        {
+            return new LineContactsResult(false, Array.Empty<LineContactDto>(), "La importacion de contactos esta desactivada para esta linea. Activala en Lineas WhatsApp.");
+        }
         if (line.Status != WhatsAppLineStatus.Connected)
         {
             return new LineContactsResult(false, Array.Empty<LineContactDto>(), "La linea no esta conectada. Conecta el telefono (QR) primero.");
@@ -561,5 +565,6 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
             l.Provider, l.CloudPhoneNumberId, l.CloudBusinessAccountId,
             !string.IsNullOrEmpty(l.CloudAccessTokenEncrypted),
             !string.IsNullOrEmpty(l.CloudWebhookVerifyTokenEncrypted),
-            l.YCloudPhoneNumberId, l.YCloudWabaId, !string.IsNullOrEmpty(l.YCloudApiKeyEncrypted));
+            l.YCloudPhoneNumberId, l.YCloudWabaId, !string.IsNullOrEmpty(l.YCloudApiKeyEncrypted),
+            AllowContactImport: l.AllowContactImport);
 }

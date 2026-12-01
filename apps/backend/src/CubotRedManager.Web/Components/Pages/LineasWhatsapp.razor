@@ -10,6 +10,7 @@
 @inject IWebhookAdminService WebhookSvc
 @inject IYCloudApiClient YCloud
 @inject IContactService ContactsSvc
+@inject IAuthorizationService AuthorizationSvc
 @inject AuthenticationStateProvider AuthProvider
 
 <PageTitle>Lineas WhatsApp - CUBOT.redmanager</PageTitle>
@@ -235,13 +236,21 @@ else
                 {
                     <div class="line-meta">Ultima conexion: @lc.LocalDateTime.ToString("dd MMM HH:mm")</div>
                 }
+                @if (l.Provider == WhatsAppProvider.Evolution)
+                {
+                    <label class="line-toggle" title="@(_isAdmin ? "Si lo activas, aparece el boton Importar contactos para traer la agenda del telefono al directorio. Nada se importa solo." : "Solo el dueno o un administrador de la agencia puede cambiar esta opcion.")">
+                        <input type="checkbox" checked="@l.AllowContactImport" disabled="@(!_isAdmin || _busy)"
+                               @onchange="e => ToggleContactImportAsync(l, e)" />
+                        <span>Permitir importar contactos del telefono</span>
+                    </label>
+                }
                 <div class="line-actions">
                     @if (l.Status == WhatsAppLineStatus.Connected)
                     {
                         <button class="btn btn-sm btn-primary" @onclick="() => OpenTest(l)" disabled="@_busy">Probar envio</button>
                         <button class="btn btn-sm btn-outline-secondary" @onclick="() => RefreshAsync(l.Id)" disabled="@_busy">Actualizar</button>
                         <button class="btn btn-sm btn-outline-secondary" @onclick="() => Disconnect(l)" disabled="@_busy">Desconectar</button>
-                        @if (l.Provider == WhatsAppProvider.Evolution)
+                        @if (l.Provider == WhatsAppProvider.Evolution && l.AllowContactImport)
                         {
                             <button class="btn btn-sm btn-outline-primary" @onclick="() => OpenImport(l)" disabled="@_busy" title="Trae los contactos del telefono conectado al directorio de Contactos.">Importar contactos</button>
                         }
@@ -584,6 +593,9 @@ else
     .line-badge.s-failed, .line-badge.s-disconnected { background: oklch(0.6 0.22 22 / 0.12); color: var(--destructive); }
     .field { margin-bottom: 14px; }
     .modal-dialog.wide { max-width: 620px; }
+    .line-toggle { display:flex; align-items:center; gap:8px; font-size:12.5px; margin:10px 0 0; cursor:pointer; }
+    .line-toggle input { accent-color: #A03DC9; width:15px; height:15px; }
+    .line-toggle input:disabled + span { opacity:0.6; }
     .imp-summary { display:flex; flex-wrap:wrap; gap:6px; font-size:0.88rem; margin-bottom:10px; color: var(--text-secondary, #555); }
     .imp-summary .dot { opacity:0.5; }
     .imp-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; }
@@ -655,7 +667,33 @@ else
     private Guid _actor;
     private List<WhatsAppLineDto> _lines = new();
 
-    // Modal de importacion de contactos (Evolution)
+    // Interruptor por linea (solo Owner/Admin) + modal de importacion de contactos (Evolution)
+    private bool _isAdmin;
+
+    private async Task ToggleContactImportAsync(WhatsAppLineDto line, ChangeEventArgs e)
+    {
+        if (!_isAdmin) { return; }
+        var allow = e.Value is true;
+        _busy = true;
+        try
+        {
+            var updated = await LinesSvc.SetContactImportAsync(line.Id, allow, _actor);
+            if (updated is not null)
+            {
+                var idx = _lines.FindIndex(x => x.Id == line.Id);
+                if (idx >= 0) { _lines[idx] = updated; }
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "No se pudo cambiar la opcion: " + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
     private const int ImpPageSize = 300;
     private WhatsAppLineDto? _impLine;
     private bool _impLoading;
@@ -814,6 +852,7 @@ else
     {
         var state = await AuthProvider.GetAuthenticationStateAsync();
         Guid.TryParse(state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out _actor);
+        _isAdmin = (await AuthorizationSvc.AuthorizeAsync(state.User, AppPolicies.TenantAdmin)).Succeeded;
         await Reload();
     }
 
