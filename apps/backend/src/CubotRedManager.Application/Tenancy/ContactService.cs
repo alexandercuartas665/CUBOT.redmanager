@@ -587,6 +587,47 @@ public sealed class ContactService : IContactService
         return phones.ToHashSet();
     }
 
+    public async Task<int> CountForPurgeAsync(string? tag, CancellationToken cancellationToken = default)
+    {
+        if (_tenantContext.TenantId is not Guid tenantId) { return 0; }
+        return await PurgeScope(tenantId, tag).CountAsync(cancellationToken);
+    }
+
+    public async Task<int> PurgeAsync(string? tag, Guid actorUserId, CancellationToken cancellationToken = default)
+    {
+        if (_tenantContext.TenantId is not Guid tenantId) { return 0; }
+        var scope = PurgeScope(tenantId, tag);
+        var ids = await scope.Select(c => c.Id).ToListAsync(cancellationToken);
+        if (ids.Count == 0) { return 0; }
+        int orders = 0;
+        // Por lotes para no armar un IN gigante con agendas de miles de contactos.
+        foreach (var chunk in ids.Chunk(1000))
+        {
+            orders += await _db.ContactOrders
+                .Where(o => o.TenantId == tenantId && chunk.Contains(o.ContactId))
+                .ExecuteDeleteAsync(cancellationToken);
+            await _db.Contacts
+                .Where(c => c.TenantId == tenantId && chunk.Contains(c.Id))
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+        _audit.Write(actorUserId, "contact.purge", nameof(Contact), Guid.Empty,
+            previousValue: new { Contacts = ids.Count, Orders = orders, Tag = string.IsNullOrWhiteSpace(tag) ? null : NormalizeTag(tag) },
+            newValue: null, tenantId: tenantId);
+        await _db.SaveChangesAsync(cancellationToken);
+        return ids.Count;
+    }
+
+    private IQueryable<Contact> PurgeScope(Guid tenantId, string? tag)
+    {
+        var q = _db.Contacts.Where(c => c.TenantId == tenantId);
+        if (!string.IsNullOrWhiteSpace(tag))
+        {
+            var t = NormalizeTag(tag);
+            q = q.Where(c => c.Tags != null && ("," + c.Tags + ",").Contains("," + t + ","));
+        }
+        return q;
+    }
+
     public async Task<ContactImportResult> ImportAsync(IReadOnlyList<ContactImportItem> items, string? tag, Guid actorUserId, CancellationToken cancellationToken = default)
     {
         if (_tenantContext.TenantId is not Guid tenantId || items.Count == 0)

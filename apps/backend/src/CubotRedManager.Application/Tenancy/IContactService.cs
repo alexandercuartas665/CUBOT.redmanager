@@ -62,5 +62,12 @@ public interface IContactService
     /// <summary>Importacion masiva por telefono (agenda del telefono, archivo, etc.). Crea los que no
     /// existen con la etiqueta dada; a los existentes solo les agrega la etiqueta y completa el nombre
     /// si estaba vacio o era el mismo numero. No marca consentimiento de marketing (Ley 1581).</summary>
+    /// <summary>Cuantos contactos borraria PurgeAsync con ese filtro (tag null = todos).</summary>
+    Task<int> CountForPurgeAsync(string? tag, CancellationToken cancellationToken = default);
+
+    /// <summary>Borrado masivo DEFINITIVO de contactos del tenant actual (y sus compras). tag null = todos;
+    /// con tag solo los que tienen esa etiqueta. No toca leads ni conversaciones. Devuelve cuantos borro.</summary>
+    Task<int> PurgeAsync(string? tag, Guid actorUserId, CancellationToken cancellationToken = default);
+
     Task<ContactImportResult> ImportAsync(IReadOnlyList<ContactImportItem> items, string? tag, Guid actorUserId, CancellationToken cancellationToken = default);
 }
