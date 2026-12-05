@@ -21,6 +21,9 @@ public interface IWhatsAppLineService
     /// <summary>Activa o desactiva la importacion de contactos del telefono (solo lineas Evolution).</summary>
     Task<WhatsAppLineDto?> SetContactImportAsync(Guid lineId, bool allow, Guid actorUserId, CancellationToken cancellationToken = default);
 
+    /// <summary>Activa o desactiva la lectura del historial de mensajes del telefono (solo Evolution).</summary>
+    Task<WhatsAppLineDto?> SetMessageReadAsync(Guid lineId, bool allow, Guid actorUserId, CancellationToken cancellationToken = default);
+
     /// <summary>Elimina la linea. Devuelve false si no existe.</summary>
     Task<bool> DeleteAsync(Guid lineId, Guid actorUserId, CancellationToken cancellationToken = default);
 }

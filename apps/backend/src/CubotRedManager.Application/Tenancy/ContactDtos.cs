@@ -27,7 +27,8 @@ public sealed record ContactDto(
     /// Prospecto, Nuevo, Activo, Fiel, En riesgo, Dormido, Perdido.</summary>
     string Lifecycle,
     IReadOnlyList<string> Tags,
-    IReadOnlyDictionary<string, string?> FieldValues);
+    IReadOnlyDictionary<string, string?> FieldValues,
+    DateTimeOffset? AiProfiledAt = null);
 
 /// <summary>Afinidad de producto calculada desde el historial de ordenes: que consume el
 /// cliente, cuantas veces, y cada cuanto (por producto). Base de los recordatorios segmentados.</summary>

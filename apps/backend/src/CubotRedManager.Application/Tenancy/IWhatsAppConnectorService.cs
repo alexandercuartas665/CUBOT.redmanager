@@ -44,6 +44,10 @@ public interface IWhatsAppConnectorService
     /// (agenda sincronizada + chats), normalizados a digitos y sin duplicados.</summary>
     Task<LineContactsResult> FetchContactsAsync(Guid lineId, CancellationToken cancellationToken = default);
 
+    /// <summary>Historial de mensajes con un numero, leido del telefono conectado a cada linea Evolution
+    /// que tenga AllowMessageRead. Combina lineas y ordena cronologicamente (mas antiguo primero).</summary>
+    Task<PhoneHistoryResult> FetchPhoneHistoryAsync(string phone, int take, CancellationToken cancellationToken = default);
+
     /// <summary>Envia una reaccion (emoji) al mensaje entrante identificado por externalId.</summary>
     Task<LineSendResult> SendReactionAsync(Guid lineId, string phone, string externalMessageId, string emoji, CancellationToken cancellationToken = default);
 
@@ -93,3 +97,9 @@ public sealed record LineGroupsResult(bool Ok, IReadOnlyList<LineGroupDto> Group
 /// <summary>Contacto del telefono: Phone en digitos con indicativo (573001234567).</summary>
 public sealed record LineContactDto(string Phone, string? Name, string? ProfilePicUrl);
 public sealed record LineContactsResult(bool Ok, IReadOnlyList<LineContactDto> Contacts, string? Error);
+
+/// <summary>Mensaje del historial del telefono. Direction: "in" (del contacto) | "out" (enviado por la linea).</summary>
+public sealed record PhoneHistoryMessageDto(string? ExternalId, Guid LineId, string LineName, string Direction, DateTimeOffset? SentAt, string Type, string Text);
+
+/// <summary>LinesRead = lineas consultadas; Error describe fallos parciales (ninguna linea habilitada, etc.).</summary>
+public sealed record PhoneHistoryResult(int LinesRead, IReadOnlyList<PhoneHistoryMessageDto> Messages, string? Error);

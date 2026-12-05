@@ -72,4 +72,8 @@ public class Contact : TenantEntity
     /// <summary>Etiquetas libres para segmentar campanas (ej. "vip", "cumple-diciembre"),
     /// separadas por coma, normalizadas en minusculas.</summary>
     public string? Tags { get; set; }
+
+    /// <summary>Ultima vez que una IA aplico perfilado via API (POST /api/contacts/{id}/ai-profile).
+    /// Null = nunca perfilado; permite a la IA procesar solo pendientes.</summary>
+    public DateTimeOffset? AiProfiledAt { get; set; }
 }

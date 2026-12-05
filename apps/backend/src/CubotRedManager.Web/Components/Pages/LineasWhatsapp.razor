@@ -243,6 +243,11 @@ else
                                @onchange="e => ToggleContactImportAsync(l, e)" />
                         <span>Permitir importar contactos del telefono</span>
                     </label>
+                    <label class="line-toggle" title="@(_isAdmin ? "Si lo activas, la API de perfilado (con tu token) puede leer el historial de chats del telefono para perfilar contactos con IA." : "Solo el dueno o un administrador de la agencia puede cambiar esta opcion.")">
+                        <input type="checkbox" checked="@l.AllowMessageRead" disabled="@(!_isAdmin || _busy)"
+                               @onchange="e => ToggleMessageReadAsync(l, e)" />
+                        <span>Permitir leer mensajes del telefono (perfilado IA)</span>
+                    </label>
                 }
                 <div class="line-actions">
                     @if (l.Status == WhatsAppLineStatus.Connected)
@@ -678,6 +683,30 @@ else
         try
         {
             var updated = await LinesSvc.SetContactImportAsync(line.Id, allow, _actor);
+            if (updated is not null)
+            {
+                var idx = _lines.FindIndex(x => x.Id == line.Id);
+                if (idx >= 0) { _lines[idx] = updated; }
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "No se pudo cambiar la opcion: " + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ToggleMessageReadAsync(WhatsAppLineDto line, ChangeEventArgs e)
+    {
+        if (!_isAdmin) { return; }
+        var allow = e.Value is true;
+        _busy = true;
+        try
+        {
+            var updated = await LinesSvc.SetMessageReadAsync(line.Id, allow, _actor);
             if (updated is not null)
             {
                 var idx = _lines.FindIndex(x => x.Id == line.Id);

@@ -32,6 +32,12 @@ public sealed record EvolutionContactInfo(string Jid, string? PushName, string? 
 
 public sealed record EvolutionContactsResult(bool Ok, IReadOnlyList<EvolutionContactInfo> Contacts, string? Error);
 
+/// <summary>Mensaje del historial de un chat guardado por la instancia. Text es el texto o el caption;
+/// para audio/sticker/etc. sin texto se devuelve una etiqueta tipo "[audio]".</summary>
+public sealed record EvolutionMessageInfo(string? Id, bool FromMe, DateTimeOffset? SentAt, string Type, string Text);
+
+public sealed record EvolutionMessagesResult(bool Ok, IReadOnlyList<EvolutionMessageInfo> Messages, string? Error);
+
 /// <summary>Cliente HTTP del servidor Evolution API. Implementacion en Infrastructure.</summary>
 public interface IEvolutionApiClient
 {
@@ -52,6 +58,9 @@ public interface IEvolutionApiClient
 
     /// <summary>Lista los contactos de la instancia (POST /chat/findContacts/{instance}).</summary>
     Task<EvolutionContactsResult> FetchContactsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default);
+
+    /// <summary>Historial de mensajes de un chat (POST /chat/findMessages/{instance}), los mas recientes primero.</summary>
+    Task<EvolutionMessagesResult> FetchMessagesAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int limit, CancellationToken cancellationToken = default);
 }
 
 public interface IEvolutionMasterConfigService

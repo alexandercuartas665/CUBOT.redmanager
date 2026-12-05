@@ -1296,6 +1296,10 @@ namespace CubotRedManager.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("AiProfiledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ai_profiled_at");
+
                     b.Property<DateTimeOffset?>("ArchivedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("archived_at");
@@ -4758,6 +4762,10 @@ namespace CubotRedManager.Infrastructure.Persistence.Migrations
                     b.Property<bool>("AllowContactImport")
                         .HasColumnType("boolean")
                         .HasColumnName("allow_contact_import");
+
+                    b.Property<bool>("AllowMessageRead")
+                        .HasColumnType("boolean")
+                        .HasColumnName("allow_message_read");
 
                     b.Property<Guid?>("AssignedToTenantUserId")
                         .HasColumnType("uuid")

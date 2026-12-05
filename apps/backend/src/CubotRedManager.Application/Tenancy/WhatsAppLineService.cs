@@ -159,6 +159,20 @@ public sealed class WhatsAppLineService : IWhatsAppLineService
         return Map(line);
     }
 
+    public async Task<WhatsAppLineDto?> SetMessageReadAsync(Guid lineId, bool allow, Guid actorUserId, CancellationToken cancellationToken = default)
+    {
+        var line = await _db.WhatsAppLines.FirstOrDefaultAsync(l => l.Id == lineId, cancellationToken);
+        if (line is null) { return null; }
+        if (line.Provider != WhatsAppProvider.Evolution && allow) { return Map(line); }
+        if (line.AllowMessageRead == allow) { return Map(line); }
+        var previous = line.AllowMessageRead;
+        line.AllowMessageRead = allow;
+        _audit.Write(actorUserId, "whatsapp-line.message-read", nameof(WhatsAppLine), line.Id,
+            previousValue: new { AllowMessageRead = previous }, newValue: new { AllowMessageRead = allow }, tenantId: line.TenantId);
+        await _db.SaveChangesAsync(cancellationToken);
+        return Map(line);
+    }
+
     /// <summary>Elimina una linea WhatsApp. Solo permitido si Status != Connected para evitar
     /// desconexiones accidentales; el caller debe pasar a Disconnected primero.</summary>
     public async Task<bool> DeleteAsync(Guid lineId, Guid actorUserId, CancellationToken cancellationToken = default)
@@ -179,5 +193,5 @@ public sealed class WhatsAppLineService : IWhatsAppLineService
             !string.IsNullOrEmpty(l.CloudAccessTokenEncrypted),
             !string.IsNullOrEmpty(l.CloudWebhookVerifyTokenEncrypted),
             l.YCloudPhoneNumberId, l.YCloudWabaId, !string.IsNullOrEmpty(l.YCloudApiKeyEncrypted),
-            AllowContactImport: l.AllowContactImport);
+            AllowContactImport: l.AllowContactImport, AllowMessageRead: l.AllowMessageRead);
 }

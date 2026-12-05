@@ -26,7 +26,8 @@ public sealed class ContactService : IContactService
     // ===================================================================================
 
     public async Task<IReadOnlyList<ContactDto>> ListAsync(string? query = null, bool includeArchived = false, int take = 100,
-        string? lifecycle = null, string? tag = null, CancellationToken cancellationToken = default)
+        string? lifecycle = null, string? tag = null, CancellationToken cancellationToken = default,
+        int skip = 0, bool onlyUnprofiled = false)
     {
         if (_tenantContext.TenantId is not Guid) { return Array.Empty<ContactDto>(); }
         var q = _db.Contacts.AsNoTracking();
@@ -43,7 +44,9 @@ public sealed class ContactService : IContactService
             var t = NormalizeTag(tag);
             q = q.Where(c => c.Tags != null && ("," + c.Tags + ",").Contains("," + t + ","));
         }
-        var rows = await q.OrderByDescending(c => c.LastOrderAt ?? c.CreatedAt)
+        if (onlyUnprofiled) { q = q.Where(c => c.AiProfiledAt == null); }
+        var rows = await q.OrderByDescending(c => c.LastOrderAt ?? c.CreatedAt).ThenBy(c => c.Id)
+            .Skip(Math.Max(0, skip))
             .Take(Math.Clamp(take, 1, 500))
             .ToListAsync(cancellationToken);
         var dtos = rows.Select(ToDto);
@@ -742,7 +745,8 @@ public sealed class ContactService : IContactService
         c.CadenceDays, c.NextExpectedAt, c.Notes, c.ArchivedAt is not null,
         ContactInsights.Lifecycle(c.OrderCount, c.LastOrderAt, c.CadenceDays, _time.GetUtcNow()),
         string.IsNullOrWhiteSpace(c.Tags) ? Array.Empty<string>() : c.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries),
-        ParseValues(c.FieldValuesJson));
+        ParseValues(c.FieldValuesJson),
+        c.AiProfiledAt);
 
     private static ContactOrderDto ToDto(ContactOrder o) => new(
         o.Id, o.ContactId, o.OrderedAt, o.TotalAmount, o.Currency, o.ItemsJson,

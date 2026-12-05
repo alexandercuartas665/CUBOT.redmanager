@@ -53,4 +53,8 @@ public class WhatsAppLine : TenantEntity
     /// <summary>Si es true se muestra "Importar contactos" (solo Evolution) y se permite leer la agenda
     /// del telefono. Por defecto false: el dueno de la linea decide si habilita la importacion.</summary>
     public bool AllowContactImport { get; set; }
+
+    /// <summary>Si es true, la API puede leer el historial de mensajes del telefono (Evolution) para
+    /// perfilar contactos con IA. Por defecto false: el dueno de la linea lo habilita.</summary>
+    public bool AllowMessageRead { get; set; }
 }

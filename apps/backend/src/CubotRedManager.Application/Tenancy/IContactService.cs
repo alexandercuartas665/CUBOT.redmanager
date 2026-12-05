@@ -12,7 +12,8 @@ public interface IContactService
     /// <summary>Lista contactos. Filtros opcionales: texto (nombre/telefono/email), etapa del
     /// ciclo de vida, etiqueta. <paramref name="take"/> entre 1 y 500.</summary>
     Task<IReadOnlyList<ContactDto>> ListAsync(string? query = null, bool includeArchived = false, int take = 100,
-        string? lifecycle = null, string? tag = null, CancellationToken cancellationToken = default);
+        string? lifecycle = null, string? tag = null, CancellationToken cancellationToken = default,
+        int skip = 0, bool onlyUnprofiled = false);
 
     Task<ContactDetailDto?> GetAsync(Guid contactId, CancellationToken cancellationToken = default);
 

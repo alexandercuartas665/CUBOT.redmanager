@@ -250,6 +250,90 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
         catch (Exception ex) { return new EvolutionContactsResult(false, contacts, ex.Message); }
     }
 
+    public async Task<EvolutionMessagesResult> FetchMessagesAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int limit, CancellationToken cancellationToken = default)
+    {
+        var list = new List<EvolutionMessageInfo>();
+        try
+        {
+            // Evolution v2: { where:{ key:{ remoteJid } }, page, offset } -> offset = tamano de pagina.
+            var body = new { where = new { key = new { remoteJid } }, page = 1, offset = Math.Clamp(limit, 1, 500) };
+            using var resp = await SendAsync(HttpMethod.Post, baseUrl, $"/chat/findMessages/{Uri.EscapeDataString(instanceName)}",
+                apiKey, JsonContent.Create(body), cancellationToken, TimeSpan.FromSeconds(60));
+            var json = await resp.Content.ReadAsStringAsync(cancellationToken);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new EvolutionMessagesResult(false, list, $"HTTP {(int)resp.StatusCode}: {Trim(json)}");
+            }
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            JsonElement arr = default;
+            var found = false;
+            if (root.ValueKind == JsonValueKind.Array) { arr = root; found = true; }
+            else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("messages", out var m))
+            {
+                if (m.ValueKind == JsonValueKind.Array) { arr = m; found = true; }
+                else if (m.ValueKind == JsonValueKind.Object && m.TryGetProperty("records", out var r) && r.ValueKind == JsonValueKind.Array) { arr = r; found = true; }
+            }
+            if (!found) { return new EvolutionMessagesResult(true, list, null); }
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) { continue; }
+                string? id = null;
+                bool fromMe = false;
+                if (item.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.Object)
+                {
+                    id = TryStr(key, "id");
+                    fromMe = key.TryGetProperty("fromMe", out var fm) && fm.ValueKind == JsonValueKind.True;
+                }
+                var type = TryStr(item, "messageType") ?? "unknown";
+                DateTimeOffset? sentAt = null;
+                if (item.TryGetProperty("messageTimestamp", out var ts))
+                {
+                    long secs = 0;
+                    if (ts.ValueKind == JsonValueKind.Number && ts.TryGetInt64(out var n)) { secs = n; }
+                    else if (ts.ValueKind == JsonValueKind.String && long.TryParse(ts.GetString(), out var n2)) { secs = n2; }
+                    if (secs > 0) { sentAt = secs > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(secs) : DateTimeOffset.FromUnixTimeSeconds(secs); }
+                }
+                var text = item.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.Object ? ExtractText(msg) : null;
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    if (type is "protocolMessage" or "reactionMessage" or "senderKeyDistributionMessage" or "messageContextInfo") { continue; }
+                    text = "[" + type.Replace("Message", string.Empty) + "]";
+                }
+                list.Add(new EvolutionMessageInfo(id, fromMe, sentAt, type, text));
+            }
+            return new EvolutionMessagesResult(true, list, null);
+        }
+        catch (Exception ex) { return new EvolutionMessagesResult(false, list, ex.Message); }
+    }
+
+    /// <summary>Saca el texto legible de un objeto "message" de Baileys (texto, caption o nombre de archivo).</summary>
+    private static string? ExtractText(JsonElement msg)
+    {
+        var plain = TryStr(msg, "conversation");
+        if (!string.IsNullOrWhiteSpace(plain)) { return plain; }
+        foreach (var (prop, field) in new[]
+        {
+            ("extendedTextMessage", "text"), ("imageMessage", "caption"), ("videoMessage", "caption"),
+            ("documentMessage", "caption"), ("documentWithCaptionMessage", "caption"),
+            ("buttonsResponseMessage", "selectedDisplayText"), ("listResponseMessage", "title"),
+            ("templateButtonReplyMessage", "selectedDisplayText"), ("documentMessage", "fileName")
+        })
+        {
+            if (msg.TryGetProperty(prop, out var inner) && inner.ValueKind == JsonValueKind.Object)
+            {
+                var v = TryStr(inner, field);
+                if (!string.IsNullOrWhiteSpace(v)) { return v; }
+            }
+        }
+        if (msg.TryGetProperty("locationMessage", out var loc) && loc.ValueKind == JsonValueKind.Object)
+        {
+            return "[ubicacion] " + (TryStr(loc, "name") ?? TryStr(loc, "address") ?? string.Empty);
+        }
+        return null;
+    }
+
     private static string? TryStr(JsonElement el, string prop)
         => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() : null;

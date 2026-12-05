@@ -350,6 +350,41 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         return new LineGroupsResult(res.Ok, mapped, res.Error);
     }
 
+    public async Task<PhoneHistoryResult> FetchPhoneHistoryAsync(string phone, int take, CancellationToken cancellationToken = default)
+    {
+        var digits = new string((phone ?? string.Empty).Where(char.IsDigit).ToArray());
+        if (digits.Length < 8) { return new PhoneHistoryResult(0, Array.Empty<PhoneHistoryMessageDto>(), "Numero invalido."); }
+        var lines = await _db.WhatsAppLines
+            .Where(l => l.Provider == WhatsAppProvider.Evolution && l.AllowMessageRead && l.Status == WhatsAppLineStatus.Connected)
+            .ToListAsync(cancellationToken);
+        if (lines.Count == 0)
+        {
+            return new PhoneHistoryResult(0, Array.Empty<PhoneHistoryMessageDto>(),
+                "Ninguna linea Evolution conectada tiene habilitada la lectura de mensajes del telefono.");
+        }
+        var server = await ResolveServerAsync(cancellationToken);
+        if (server is null) { return new PhoneHistoryResult(0, Array.Empty<PhoneHistoryMessageDto>(), "No hay servidor Evolution configurado."); }
+        var (baseUrl, apiKey) = server.Value;
+        var n = Math.Clamp(take, 1, 500);
+        var all = new List<PhoneHistoryMessageDto>();
+        var errors = new List<string>();
+        foreach (var line in lines)
+        {
+            var res = await _client.FetchMessagesAsync(baseUrl, apiKey, EvoInstance(line), digits + "@s.whatsapp.net", n, cancellationToken);
+            if (!res.Ok) { errors.Add($"{line.InstanceName}: {res.Error}"); continue; }
+            all.AddRange(res.Messages.Select(m => new PhoneHistoryMessageDto(
+                m.Id, line.Id, line.InstanceName, m.FromMe ? "out" : "in", m.SentAt, m.Type, m.Text)));
+        }
+        var ordered = all
+            .GroupBy(m => m.ExternalId ?? Guid.NewGuid().ToString())
+            .Select(g => g.First())
+            .OrderByDescending(m => m.SentAt ?? DateTimeOffset.MinValue)
+            .Take(n)
+            .OrderBy(m => m.SentAt ?? DateTimeOffset.MinValue)
+            .ToList();
+        return new PhoneHistoryResult(lines.Count, ordered, errors.Count > 0 ? string.Join(" | ", errors) : null);
+    }
+
     public async Task<LineContactsResult> FetchContactsAsync(Guid lineId, CancellationToken cancellationToken = default)
     {
         var line = await _db.WhatsAppLines.FirstOrDefaultAsync(l => l.Id == lineId, cancellationToken);
@@ -566,5 +601,5 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
             !string.IsNullOrEmpty(l.CloudAccessTokenEncrypted),
             !string.IsNullOrEmpty(l.CloudWebhookVerifyTokenEncrypted),
             l.YCloudPhoneNumberId, l.YCloudWabaId, !string.IsNullOrEmpty(l.YCloudApiKeyEncrypted),
-            AllowContactImport: l.AllowContactImport);
+            AllowContactImport: l.AllowContactImport, AllowMessageRead: l.AllowMessageRead);
 }

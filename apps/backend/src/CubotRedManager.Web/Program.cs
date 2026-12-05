@@ -736,8 +736,9 @@ app.MapGet("/api/me", async (
 // por X-Api-Token y filtrados por tenant via HasQueryFilter + ambient override. Las metricas
 // derivadas (LTV, cadencia, proxima compra) se recalculan automaticamente al mutar ordenes.
 
-// GET /api/contacts?q=&includeArchived=&take=&lifecycle=&tag= - lista contactos del tenant.
+// GET /api/contacts?q=&includeArchived=&take=&skip=&lifecycle=&tag=&onlyUnprofiled= - lista contactos del tenant.
 // lifecycle: Prospecto | Nuevo | Activo | Fiel | En riesgo | Dormido | Perdido.
+// Paginacion: take (max 500) + skip. onlyUnprofiled=true -> solo los que una IA aun no perfilo (aiProfiledAt null).
 app.MapGet("/api/contacts", async (
     HttpContext http,
     CubotRedManager.Application.Tenancy.IApiTokenService tokens,
@@ -748,11 +749,83 @@ app.MapGet("/api/contacts", async (
     int? take,
     string? lifecycle,
     string? tag,
+    int? skip,
+    bool? onlyUnprofiled,
     CancellationToken ct) =>
 {
     var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
     if (ident is null) { return Results.Unauthorized(); }
-    try { return Results.Ok(await svc.ListAsync(q, includeArchived ?? false, take ?? 100, lifecycle, tag, ct)); }
+    try { return Results.Ok(await svc.ListAsync(q, includeArchived ?? false, take ?? 100, lifecycle, tag, ct, skip ?? 0, onlyUnprofiled ?? false)); }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
+// ===== API de perfilado con IA =====
+// GET /api/contacts/{id}/messages?take=100&source=all|cubot|telefono
+// Mensajes con el contacto: "cubot" = guardados por el webhook (bandeja); "telefono" = historial leido
+// del telefono via Evolution (requiere linea con "Permitir leer mensajes del telefono" activo).
+app.MapGet("/api/contacts/{id:guid}/messages", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IContactAiService ai,
+    int? take,
+    string? source,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try
+    {
+        var dto = await ai.GetMessagesAsync(id, take ?? 100, source ?? "all", ct);
+        return dto is null ? Results.NotFound() : Results.Ok(dto);
+    }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
+// GET /api/contacts/{id}/ai-context?messages=100&source=all
+// Todo lo que una IA necesita para perfilar: contacto, campos del perfil (tipo, opciones, valor
+// actual), productos que consume, ultimas compras, mensajes y una guia de formatos.
+app.MapGet("/api/contacts/{id:guid}/ai-context", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IContactAiService ai,
+    int? messages,
+    string? source,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try
+    {
+        var dto = await ai.GetProfilingContextAsync(id, messages ?? 100, source ?? "all", ct);
+        return dto is null ? Results.NotFound() : Results.Ok(dto);
+    }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
+// POST /api/contacts/{id}/ai-profile - aplica el perfilado propuesto por una IA, validado.
+// Body: {"fieldValues":{"meta_principal":"Bajar de peso","sabores":"[\"Citricos\"]"},
+//        "addTags":["interes-peso"],"notesAppend":"Resumen...","onlyEmpty":true,"source":"Claude"}
+// Devuelve applied / skippedExisting / rejected (con motivo) y el contacto actualizado.
+app.MapPost("/api/contacts/{id:guid}/ai-profile", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IContactAiService ai,
+    CubotRedManager.Application.Tenancy.AiProfileRequest body,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try
+    {
+        var res = await ai.ApplyProfileAsync(id, body, ident.UserId, ct);
+        return res is null ? Results.NotFound() : Results.Ok(res);
+    }
     finally { ambient.Set(null, null); }
 }).AllowAnonymous().DisableAntiforgery();
 
