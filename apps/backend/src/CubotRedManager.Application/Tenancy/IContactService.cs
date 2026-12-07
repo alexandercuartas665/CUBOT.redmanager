@@ -15,6 +15,11 @@ public interface IContactService
         string? lifecycle = null, string? tag = null, CancellationToken cancellationToken = default,
         int skip = 0, bool onlyUnprofiled = false);
 
+    /// <summary>Total de contactos y conteo por etapa del ciclo de vida para el mismo filtro de la
+    /// lista (texto, archivados, etiqueta), sin limite de 500.</summary>
+    Task<ContactListStats> GetListStatsAsync(string? query = null, bool includeArchived = false, string? tag = null,
+        CancellationToken cancellationToken = default);
+
     Task<ContactDetailDto?> GetAsync(Guid contactId, CancellationToken cancellationToken = default);
 
     /// <summary>Crea un contacto. Devuelve null si ya existe el telefono en el tenant.</summary>

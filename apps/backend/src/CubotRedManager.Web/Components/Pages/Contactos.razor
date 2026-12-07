@@ -116,14 +116,14 @@ else
     <!-- Embudo de ciclo de vida: cuantos clientes hay en cada etapa (click = filtro) -->
     <div class="ct-stages">
         <button class="ct-stage @(_lifecycle is null ? "on" : "")" @onclick="() => SetLifecycle(null)">
-            <span class="n">@_all.Count</span><span class="l">Todos</span>
+            <span class="n">@_stats.Total.ToString("N0")</span><span class="l">Todos</span>
         </button>
         @foreach (var st in ContactInsights.Stages)
         {
-            var count = _all.Count(c => c.Lifecycle == st);
+            var count = _stats.ByStage.GetValueOrDefault(st);
             <button class="ct-stage @(_lifecycle == st ? "on" : "")" @onclick="() => SetLifecycle(st)" title="@StageHint(st)">
                 <span class="dot" style="background:@StageColor(st)"></span>
-                <span class="n">@count</span><span class="l">@st</span>
+                <span class="n">@count.ToString("N0")</span><span class="l">@st</span>
             </button>
         }
     </div>
@@ -187,6 +187,15 @@ else
                                 </div>
                             }
                         </div>
+                    }
+                </div>
+                <div class="ct-more">
+                    <span>Mostrando @_all.Count.ToString("N0") de @ViewTotal.ToString("N0")</span>
+                    @if (_hasMore)
+                    {
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="LoadMoreAsync" disabled="@_loadingMore">
+                            @(_loadingMore ? "Cargando..." : $"Cargar {PageSize} mas")
+                        </button>
                     }
                 </div>
             }
@@ -615,6 +624,7 @@ else
     .ct-check { display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; white-space:nowrap; margin:4px 0; }
     .ct-check input { accent-color:var(--primary); }
     .ct-list { display:flex; flex-direction:column; gap:4px; max-height:64vh; overflow-y:auto; }
+    .ct-more { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; font-size:12px; color:#6b7280; }
     .ct-item { display:flex; align-items:center; gap:10px; padding:10px; border-radius:10px; cursor:pointer; }
     .ct-item:hover { background:var(--muted); }
     .ct-item.on { background:var(--primary-soft); }
@@ -699,7 +709,14 @@ else
     private bool _cfgOpen;
     private FieldFormModel _fieldForm = new();
 
-    private List<ContactDto> Visible => _lifecycle is null ? _all : _all.Where(c => c.Lifecycle == _lifecycle).ToList();
+    // La lista se pagina en el servidor (incluido el filtro de etapa); los contadores salen de
+    // GetListStatsAsync, que cuenta todo el directorio y no solo lo cargado.
+    private const int PageSize = 200;
+    private ContactListStats _stats = new(0, new Dictionary<string, int>());
+    private bool _hasMore;
+    private bool _loadingMore;
+    private List<ContactDto> Visible => _all;
+    private int ViewTotal => _lifecycle is null ? _stats.Total : _stats.ByStage.GetValueOrDefault(_lifecycle);
 
     private IEnumerable<string> Sections => _fields.Where(f => !f.IsHidden).Select(f => f.Section).Distinct();
     private IEnumerable<string> AllSections => _fields.Select(f => f.Section).Distinct();
@@ -791,7 +808,9 @@ else
         _loading = _all.Count == 0;
         try
         {
-            _all = (await ContactsSvc.ListAsync(_filter, _includeArchived, 500, null, _tag)).ToList();
+            _all = (await ContactsSvc.ListAsync(_filter, _includeArchived, PageSize, _lifecycle, _tag)).ToList();
+            _hasMore = _all.Count == PageSize;
+            _stats = await ContactsSvc.GetListStatsAsync(_filter, _includeArchived, _tag);
             _allTags = (await ContactsSvc.ListTagsAsync()).ToList();
             if (_selectedId is Guid id && _all.Any(c => c.Id == id)) { await LoadDetailAsync(id); }
             else if (_selectedId is not null) { _selectedId = null; _detail = null; }
@@ -815,7 +834,20 @@ else
     private async Task OnFilterInput(ChangeEventArgs e) { _filter = e.Value?.ToString() ?? string.Empty; await ReloadAsync(); }
     private async Task OnTagFilter(ChangeEventArgs e) { var v = e.Value?.ToString(); _tag = string.IsNullOrWhiteSpace(v) ? null : v; await ReloadAsync(); }
     private async Task OnToggleArchived(ChangeEventArgs e) { _includeArchived = (bool)e.Value!; await ReloadAsync(); }
-    private void SetLifecycle(string? st) => _lifecycle = st;
+    private async Task SetLifecycle(string? st) { _lifecycle = st; await ReloadAsync(); }
+
+    private async Task LoadMoreAsync()
+    {
+        _loadingMore = true;
+        try
+        {
+            var next = await ContactsSvc.ListAsync(_filter, _includeArchived, PageSize, _lifecycle, _tag, skip: _all.Count);
+            var known = _all.Select(c => c.Id).ToHashSet();
+            _all.AddRange(next.Where(c => known.Add(c.Id)));
+            _hasMore = next.Count == PageSize;
+        }
+        finally { _loadingMore = false; }
+    }
 
     // ===== Perfil dinamico =====
 

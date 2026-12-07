@@ -30,6 +30,44 @@ public sealed class ContactService : IContactService
         int skip = 0, bool onlyUnprofiled = false)
     {
         if (_tenantContext.TenantId is not Guid) { return Array.Empty<ContactDto>(); }
+        var q = FilteredContacts(query, includeArchived, tag, onlyUnprofiled)
+            .OrderByDescending(c => c.LastOrderAt ?? c.CreatedAt).ThenBy(c => c.Id);
+        var from = Math.Max(0, skip);
+        var size = Math.Clamp(take, 1, 500);
+        if (string.IsNullOrWhiteSpace(lifecycle))
+        {
+            var rows = await q.Skip(from).Take(size).ToListAsync(cancellationToken);
+            return rows.Select(ToDto).ToList();
+        }
+
+        // El ciclo de vida depende de la fecha actual y no se puede traducir a SQL: se calcula sobre
+        // una proyeccion liviana de todo el filtro y luego se pagina, para que skip/take sean exactos.
+        var now = _time.GetUtcNow();
+        var light = await q.Select(c => new { c.Id, c.OrderCount, c.LastOrderAt, c.CadenceDays }).ToListAsync(cancellationToken);
+        var ids = light
+            .Where(l => string.Equals(ContactInsights.Lifecycle(l.OrderCount, l.LastOrderAt, l.CadenceDays, now), lifecycle.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Skip(from).Take(size).Select(l => l.Id).ToList();
+        if (ids.Count == 0) { return Array.Empty<ContactDto>(); }
+        var byId = await _db.Contacts.AsNoTracking().Where(c => ids.Contains(c.Id)).ToDictionaryAsync(c => c.Id, cancellationToken);
+        return ids.Where(byId.ContainsKey).Select(id => ToDto(byId[id])).ToList();
+    }
+
+    public async Task<ContactListStats> GetListStatsAsync(string? query = null, bool includeArchived = false, string? tag = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_tenantContext.TenantId is not Guid) { return new ContactListStats(0, new Dictionary<string, int>()); }
+        var now = _time.GetUtcNow();
+        var light = await FilteredContacts(query, includeArchived, tag, onlyUnprofiled: false)
+            .Select(c => new { c.OrderCount, c.LastOrderAt, c.CadenceDays })
+            .ToListAsync(cancellationToken);
+        var byStage = light
+            .GroupBy(l => ContactInsights.Lifecycle(l.OrderCount, l.LastOrderAt, l.CadenceDays, now))
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        return new ContactListStats(light.Count, byStage);
+    }
+
+    private IQueryable<Contact> FilteredContacts(string? query, bool includeArchived, string? tag, bool onlyUnprofiled)
+    {
         var q = _db.Contacts.AsNoTracking();
         if (!includeArchived) { q = q.Where(c => c.ArchivedAt == null); }
         if (!string.IsNullOrWhiteSpace(query))
@@ -45,17 +83,7 @@ public sealed class ContactService : IContactService
             q = q.Where(c => c.Tags != null && ("," + c.Tags + ",").Contains("," + t + ","));
         }
         if (onlyUnprofiled) { q = q.Where(c => c.AiProfiledAt == null); }
-        var rows = await q.OrderByDescending(c => c.LastOrderAt ?? c.CreatedAt).ThenBy(c => c.Id)
-            .Skip(Math.Max(0, skip))
-            .Take(Math.Clamp(take, 1, 500))
-            .ToListAsync(cancellationToken);
-        var dtos = rows.Select(ToDto);
-        // Ciclo de vida depende de la fecha actual: se filtra en memoria tras calcularlo.
-        if (!string.IsNullOrWhiteSpace(lifecycle))
-        {
-            dtos = dtos.Where(d => string.Equals(d.Lifecycle, lifecycle, StringComparison.OrdinalIgnoreCase));
-        }
-        return dtos.ToList();
+        return q;
     }
 
     public async Task<ContactDetailDto?> GetAsync(Guid contactId, CancellationToken cancellationToken = default)

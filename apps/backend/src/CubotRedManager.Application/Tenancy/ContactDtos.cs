@@ -4,6 +4,9 @@ namespace CubotRedManager.Application.Tenancy;
 
 // === Lectura ========================================================================
 
+/// <summary>Total real del filtro y conteo por etapa del ciclo de vida (llave = nombre de etapa).</summary>
+public sealed record ContactListStats(int Total, IReadOnlyDictionary<string, int> ByStage);
+
 public sealed record ContactDto(
     Guid Id,
     string Name,
