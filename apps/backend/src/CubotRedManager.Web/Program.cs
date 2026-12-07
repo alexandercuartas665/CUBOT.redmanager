@@ -1153,7 +1153,9 @@ app.MapGet("/api/whatsapp-lines", async (
                 yCloudWabaId = l.YCloudWabaId,
                 yCloudPhoneNumberId = l.YCloudPhoneNumberId,
                 cloudPhoneNumberId = l.CloudPhoneNumberId,
-                cloudWabaId = l.CloudBusinessAccountId
+                cloudWabaId = l.CloudBusinessAccountId,
+                l.AllowContactImport,
+                l.AllowMessageRead
             })
             .ToListAsync(ct);
         var bindings = await db.AiAgentLineBindings.AsNoTracking()
@@ -1170,6 +1172,8 @@ app.MapGet("/api/whatsapp-lines", async (
                 l.Id, l.InstanceName, l.PhoneNumber, provider = l.Provider.ToString(), status = l.Status.ToString(),
                 l.LastConnectedAt, l.LastStatusAt,
                 l.yCloudWabaId, l.yCloudPhoneNumberId, l.cloudPhoneNumberId, l.cloudWabaId,
+                allowContactImport = l.AllowContactImport,
+                allowMessageRead = l.AllowMessageRead,
                 boundAgentId = b?.AgentId,
                 boundAgentName = b?.AgentId is Guid aid && agentNames.TryGetValue(aid, out var nm) ? nm : null,
                 autoConfirm = b?.AutoConfirm
