@@ -48,6 +48,14 @@ public interface IWhatsAppConnectorService
     /// que tenga AllowMessageRead. Combina lineas y ordena cronologicamente (mas antiguo primero).</summary>
     Task<PhoneHistoryResult> FetchPhoneHistoryAsync(string phone, int take, CancellationToken cancellationToken = default);
 
+    /// <summary>Chats individuales guardados por la instancia de una linea Evolution con AllowMessageRead
+    /// (incluye chats "@lid" sin numero visible; excluye grupos, estados y canales).</summary>
+    Task<LineChatsResult> FetchLineChatsAsync(Guid lineId, CancellationToken cancellationToken = default);
+
+    /// <summary>Una pagina del historial de un chat de la linea. page 1 = los mas recientes; dentro de la
+    /// pagina los mensajes van del mas antiguo al mas reciente. pageSize 1-500.</summary>
+    Task<LineMessagesPage> FetchLineMessagesPageAsync(Guid lineId, string remoteJid, int page, int pageSize, CancellationToken cancellationToken = default);
+
     /// <summary>Envia una reaccion (emoji) al mensaje entrante identificado por externalId.</summary>
     Task<LineSendResult> SendReactionAsync(Guid lineId, string phone, string externalMessageId, string emoji, CancellationToken cancellationToken = default);
 
@@ -103,3 +111,13 @@ public sealed record PhoneHistoryMessageDto(string? ExternalId, Guid LineId, str
 
 /// <summary>LinesRead = lineas consultadas; Error describe fallos parciales (ninguna linea habilitada, etc.).</summary>
 public sealed record PhoneHistoryResult(int LinesRead, IReadOnlyList<PhoneHistoryMessageDto> Messages, string? Error);
+
+/// <summary>Kind: "user" (RemoteJid con numero, Phone lleno) | "lid" (identificador de privacidad, Phone null).</summary>
+public sealed record LineChatDto(string RemoteJid, string Kind, string? Phone, string? Name, DateTimeOffset? LastMessageAt);
+public sealed record LineChatsResult(bool Ok, IReadOnlyList<LineChatDto> Chats, string? Error);
+
+/// <summary>Pagina del historial de un chat. Total/Pages = conteo del store de Evolution (null si no lo informa).</summary>
+public sealed record LineMessagesPage(bool Ok, Guid LineId, string? LineName, string RemoteJid, int Page, int PageSize,
+    int? Total, int? Pages, bool HasMore, IReadOnlyList<LineMessageDto> Items, string? Error);
+
+public sealed record LineMessageDto(string? Id, DateTimeOffset? SentAt, string Direction, string Type, string Text, string? RemoteJid);

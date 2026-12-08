@@ -84,3 +84,60 @@ Edicion manual completa (sin validacion, reemplaza etiquetas): `PUT /api/contact
 - No marcar consentimientos (acepta_whatsapp, acepta_email) salvo que el contacto lo diga explicito.
 - Datos de salud son sensibles: registrar solo lo que el contacto conto, sin diagnosticar.
 - El audit registra que campos cambiaron, nunca los valores ni el texto de los mensajes.
+
+## Lectura paginada del historial del telefono (v0.8.3)
+
+Solo lectura (no escribe nada ni marca `aiProfiledAt`). Tenant = el del token. Requiere linea
+Evolution conectada con "Permitir leer mensajes del telefono". La fuente es el store de la
+instancia Evolution (lo que WhatsApp sincronizo al vincular + lo recibido despues), no el telefono
+en vivo.
+
+### 7. Chats de la linea (para cruzar contra el directorio)
+`GET /api/whatsapp-lines/{lineId}/chats?page=1&pageSize=500&kind=all|user|lid&onlyUnmatched=false`
+```json
+{ "ok": true, "lineId": "...", "total": 812, "page": 1, "pageSize": 500, "hasMore": true,
+  "items": [ { "remoteJid": "573001234567@s.whatsapp.net", "kind": "user", "phone": "573001234567",
+               "name": "Ana", "lastMessageAt": "...", "contactId": "..." },
+             { "remoteJid": "12345678901234@lid", "kind": "lid", "phone": null, "name": "Pedro",
+               "lastMessageAt": "...", "contactId": null } ],
+  "error": null }
+```
+- Excluye grupos (@g.us), estados y canales. `kind=lid` = chats sin numero visible (privacidad
+  de WhatsApp): no se pueden ligar a un contacto por telefono, pero se leen por `jid`.
+- `contactId`: cruce por telefono exacto o por ultimos 10 digitos si son unicos.
+- pageSize maximo 1000.
+
+### 8. Historial paginado de un chat de la linea
+`GET /api/whatsapp-lines/{lineId}/messages?jid=<remoteJid>&page=1&pageSize=200`
+(o `phone=<digitos>` en lugar de `jid`)
+
+### 9. Historial paginado de un contacto del directorio
+`GET /api/contacts/{id}/phone-messages?line=<lineId>&page=1&pageSize=200`
+(`line` es opcional si solo hay una linea con lectura habilitada; si hay varias responde 400 con
+la lista `lines`).
+
+Respuesta de 8 y 9:
+```json
+{ "ok": true, "contactId": "...", "lineId": "...", "lineName": "ALBERTO_3188678522",
+  "remoteJid": "573001234567@s.whatsapp.net", "page": 1, "pageSize": 200,
+  "totalCount": 734, "pages": 4, "hasMore": true,
+  "window": { "from": "2026-11-02T...", "to": "2026-12-07T..." },
+  "items": [ { "id": "3EB0...", "sentAt": "...", "direction": "in", "type": "conversation",
+               "text": "Hola", "remoteJid": "573001234567@s.whatsapp.net" } ],
+  "error": null }
+```
+- `page=1` = lo mas reciente; subir `page` va hacia atras. Dentro de cada pagina el orden es
+  cronologico. Seguir mientras `hasMore=true`.
+- `pageSize` maximo 500. `totalCount`/`pages` vienen del store de Evolution (null si no los informa).
+- `id` = id del mensaje en WhatsApp: estable, sirve para deduplicar. Tambien viene en
+  `GET /api/contacts/{id}/messages` y en `ai-context` (campo `id`).
+- Chat sin mensajes: `items=[]`, `hasMore=false`, `ok=true` (no es error).
+- Codigos: 401 token invalido; 404 linea/contacto inexistente; 400 parametros invalidos (jid de
+  grupo, falta jid/phone, varias lineas sin `line`). Errores de negocio (lectura desactivada,
+  linea desconectada, Evolution caido) responden 200 con `ok=false` y `error`.
+- Sin rate limit en CUBOT; recomendado 1-2 requests concurrentes y pausa de ~1 s.
+
+### Limites del historial
+- Lo que no este en el store de Evolution no existe para la API. Al vincular el telefono por QR,
+  WhatsApp solo entrega el historial reciente (en la practica ~3 meses) salvo que la instancia
+  tenga `syncFullHistory` activo ANTES de escanear el QR.

@@ -385,6 +385,63 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         return new PhoneHistoryResult(lines.Count, ordered, errors.Count > 0 ? string.Join(" | ", errors) : null);
     }
 
+    public async Task<LineChatsResult> FetchLineChatsAsync(Guid lineId, CancellationToken cancellationToken = default)
+    {
+        var (line, server, error) = await ResolveReadableLineAsync(lineId, cancellationToken);
+        if (error is not null) { return new LineChatsResult(false, Array.Empty<LineChatDto>(), error); }
+        var res = await _client.FetchChatsAsync(server!.Value.BaseUrl, server.Value.ApiKey, EvoInstance(line!), cancellationToken);
+        if (!res.Ok) { return new LineChatsResult(false, Array.Empty<LineChatDto>(), res.Error); }
+        var chats = res.Chats
+            .Where(c => IsDirectChatJid(c.RemoteJid))
+            .GroupBy(c => c.RemoteJid, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderByDescending(c => c.LastMessageAt ?? DateTimeOffset.MinValue).First())
+            .Select(c =>
+            {
+                var isUser = c.RemoteJid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase);
+                var phone = isUser ? new string(c.RemoteJid.Split('@')[0].Where(char.IsDigit).ToArray()) : null;
+                return new LineChatDto(c.RemoteJid, isUser ? "user" : "lid", phone, c.Name, c.LastMessageAt);
+            })
+            .OrderByDescending(c => c.LastMessageAt ?? DateTimeOffset.MinValue)
+            .ToList();
+        return new LineChatsResult(true, chats, null);
+    }
+
+    public async Task<LineMessagesPage> FetchLineMessagesPageAsync(Guid lineId, string remoteJid, int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        var jid = (remoteJid ?? string.Empty).Trim();
+        var p = Math.Max(1, page);
+        var size = Math.Clamp(pageSize, 1, 500);
+        LineMessagesPage Fail(string? lineName, string err) => new(false, lineId, lineName, jid, p, size, null, null, false, Array.Empty<LineMessageDto>(), err);
+        if (!IsDirectChatJid(jid)) { return Fail(null, "remoteJid invalido: debe terminar en @s.whatsapp.net o @lid (no se leen grupos ni estados)."); }
+        var (line, server, error) = await ResolveReadableLineAsync(lineId, cancellationToken);
+        if (error is not null) { return Fail(line?.InstanceName, error); }
+        var res = await _client.FetchMessagesPageAsync(server!.Value.BaseUrl, server.Value.ApiKey, EvoInstance(line!), jid, p, size, cancellationToken);
+        if (!res.Ok) { return Fail(line!.InstanceName, res.Error ?? "Error leyendo Evolution."); }
+        var items = res.Messages
+            .OrderBy(m => m.SentAt ?? DateTimeOffset.MinValue)
+            .Select(m => new LineMessageDto(m.Id, m.SentAt, m.FromMe ? "out" : "in", m.Type, m.Text, m.RemoteJid ?? jid))
+            .ToList();
+        // Si Evolution informa paginas, se usa; si no, se asume que hay mas cuando la pagina vino llena.
+        var hasMore = res.Pages is int pages ? p < pages : res.Messages.Count >= size;
+        return new LineMessagesPage(true, line!.Id, line.InstanceName, jid, p, size, res.Total, res.Pages, hasMore, items, null);
+    }
+
+    private static bool IsDirectChatJid(string? jid) =>
+        !string.IsNullOrWhiteSpace(jid)
+        && (jid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase) || jid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<(WhatsAppLine? Line, (string BaseUrl, string ApiKey)? Server, string? Error)> ResolveReadableLineAsync(Guid lineId, CancellationToken cancellationToken)
+    {
+        var line = await _db.WhatsAppLines.AsNoTracking().FirstOrDefaultAsync(l => l.Id == lineId, cancellationToken);
+        if (line is null) { return (null, null, "La linea no existe."); }
+        if (line.Provider != WhatsAppProvider.Evolution) { return (line, null, "Solo se leen chats de lineas Evolution (telefono conectado por QR)."); }
+        if (!line.AllowMessageRead) { return (line, null, "La lectura de mensajes esta desactivada para esta linea. Activala en Lineas WhatsApp."); }
+        if (line.Status != WhatsAppLineStatus.Connected) { return (line, null, "La linea no esta conectada."); }
+        var server = await ResolveServerAsync(cancellationToken);
+        if (server is null) { return (line, null, "No hay servidor Evolution configurado."); }
+        return (line, (server.Value.Item1, server.Value.Item2), null);
+    }
+
     public async Task<LineContactsResult> FetchContactsAsync(Guid lineId, CancellationToken cancellationToken = default)
     {
         var line = await _db.WhatsAppLines.FirstOrDefaultAsync(l => l.Id == lineId, cancellationToken);

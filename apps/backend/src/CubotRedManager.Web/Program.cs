@@ -885,6 +885,151 @@ app.MapGet("/api/whatsapp-lines/{id:guid}/contacts", async (
     finally { ambient.Set(null, null); }
 }).AllowAnonymous().DisableAntiforgery();
 
+// ===== Lectura paginada de chats del telefono (solo lectura; no marca aiProfiledAt) =====
+// Requiere linea Evolution conectada con "Permitir leer mensajes del telefono". Tenant = el del token.
+// La fuente es el store de la instancia Evolution (no el telefono en vivo).
+
+// GET /api/whatsapp-lines/{id}/chats?page=1&pageSize=500&kind=all|user|lid&onlyUnmatched=false
+// Chats individuales de la linea (sin grupos/estados) cruzados contra el directorio.
+app.MapGet("/api/whatsapp-lines/{id:guid}/chats", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IWhatsAppConnectorService connector,
+    CubotRedManager.Application.Abstractions.IApplicationDbContext db,
+    int? page, int? pageSize, string? kind, bool? onlyUnmatched,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try
+    {
+        if (!await db.WhatsAppLines.AnyAsync(l => l.Id == id, ct)) { return Results.NotFound(new { ok = false, error = "La linea no existe." }); }
+        var res = await connector.FetchLineChatsAsync(id, ct);
+        var p = Math.Max(1, page ?? 1);
+        var size = Math.Clamp(pageSize ?? 500, 1, 1000);
+        if (!res.Ok)
+        {
+            return Results.Ok(new { ok = false, lineId = id, total = 0, page = p, pageSize = size, hasMore = false, items = Array.Empty<object>(), error = res.Error });
+        }
+        // Cruce por telefono exacto o, si no, por los ultimos 10 digitos cuando son unicos en el directorio.
+        var contacts = await db.Contacts.AsNoTracking().Select(c => new { c.Id, c.Phone }).ToListAsync(ct);
+        var byPhone = contacts.GroupBy(c => c.Phone).ToDictionary(g => g.Key, g => g.First().Id);
+        var byTail = contacts.Where(c => c.Phone.Length >= 10).GroupBy(c => c.Phone[^10..])
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First().Id);
+        Guid? Match(string? phone)
+        {
+            if (string.IsNullOrEmpty(phone)) { return null; }
+            if (byPhone.TryGetValue(phone, out var a)) { return a; }
+            return phone.Length >= 10 && byTail.TryGetValue(phone[^10..], out var b) ? b : null;
+        }
+        var all = res.Chats
+            .Where(c => string.IsNullOrWhiteSpace(kind) || kind == "all" || string.Equals(c.Kind, kind, StringComparison.OrdinalIgnoreCase))
+            .Select(c => new { c.RemoteJid, c.Kind, c.Phone, c.Name, c.LastMessageAt, ContactId = Match(c.Phone) })
+            .Where(c => onlyUnmatched != true || c.ContactId is null)
+            .ToList();
+        var items = all.Skip((p - 1) * size).Take(size).ToList();
+        return Results.Ok(new { ok = true, lineId = id, total = all.Count, page = p, pageSize = size, hasMore = p * size < all.Count, items, error = (string?)null });
+    }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
+// GET /api/whatsapp-lines/{id}/messages?jid=<remoteJid>|phone=<digitos>&page=1&pageSize=200
+// Historial paginado de un chat de la linea (incluye chats @lid). page 1 = lo mas reciente;
+// dentro de cada pagina los mensajes van del mas antiguo al mas reciente.
+app.MapGet("/api/whatsapp-lines/{id:guid}/messages", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IWhatsAppConnectorService connector,
+    CubotRedManager.Application.Abstractions.IApplicationDbContext db,
+    string? jid, string? phone, int? page, int? pageSize,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try
+    {
+        if (!await db.WhatsAppLines.AnyAsync(l => l.Id == id, ct)) { return Results.NotFound(new { ok = false, error = "La linea no existe." }); }
+        var remoteJid = !string.IsNullOrWhiteSpace(jid) ? jid.Trim()
+            : new string((phone ?? string.Empty).Where(char.IsDigit).ToArray()) is { Length: >= 8 } d ? d + "@s.whatsapp.net" : null;
+        if (remoteJid is null) { return Results.BadRequest(new { ok = false, error = "Envia jid (remoteJid) o phone (digitos con indicativo)." }); }
+        var res = await connector.FetchLineMessagesPageAsync(id, remoteJid, page ?? 1, pageSize ?? 200, ct);
+        if (!res.Ok && res.Error is not null && res.Error.StartsWith("remoteJid invalido")) { return Results.BadRequest(new { ok = false, error = res.Error }); }
+        return Results.Ok(ToPagePayload(res, null));
+    }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
+// GET /api/contacts/{id}/phone-messages?line=<lineId>&page=1&pageSize=200
+// Igual que el anterior pero resolviendo el chat por el telefono del contacto. line es opcional si
+// solo hay una linea con lectura habilitada.
+app.MapGet("/api/contacts/{id:guid}/phone-messages", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IWhatsAppConnectorService connector,
+    CubotRedManager.Application.Abstractions.IApplicationDbContext db,
+    Guid? line, int? page, int? pageSize,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try
+    {
+        var contact = await db.Contacts.AsNoTracking().Where(c => c.Id == id).Select(c => new { c.Id, c.Phone }).FirstOrDefaultAsync(ct);
+        if (contact is null) { return Results.NotFound(new { ok = false, error = "El contacto no existe." }); }
+        Guid lineId;
+        if (line is Guid l) { lineId = l; }
+        else
+        {
+            var readable = await db.WhatsAppLines.AsNoTracking()
+                .Where(x => x.Provider == CubotRedManager.Domain.Enums.WhatsAppProvider.Evolution && x.AllowMessageRead
+                         && x.Status == CubotRedManager.Domain.Enums.WhatsAppLineStatus.Connected)
+                .Select(x => new { x.Id, x.InstanceName }).ToListAsync(ct);
+            if (readable.Count != 1)
+            {
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    error = readable.Count == 0
+                        ? "Ninguna linea Evolution conectada tiene habilitada la lectura de mensajes."
+                        : "Hay varias lineas con lectura habilitada: envia line=<lineId>.",
+                    lines = readable
+                });
+            }
+            lineId = readable[0].Id;
+        }
+        var res = await connector.FetchLineMessagesPageAsync(lineId, contact.Phone + "@s.whatsapp.net", page ?? 1, pageSize ?? 200, ct);
+        return Results.Ok(ToPagePayload(res, contact.Id));
+    }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
+static object ToPagePayload(CubotRedManager.Application.Tenancy.LineMessagesPage r, Guid? contactId) => new
+{
+    ok = r.Ok,
+    contactId,
+    lineId = r.LineId,
+    lineName = r.LineName,
+    remoteJid = r.RemoteJid,
+    page = r.Page,
+    pageSize = r.PageSize,
+    totalCount = r.Total,
+    pages = r.Pages,
+    hasMore = r.HasMore,
+    window = new
+    {
+        from = r.Items.Select(i => i.SentAt).Where(t => t is not null).Min(),
+        to = r.Items.Select(i => i.SentAt).Where(t => t is not null).Max()
+    },
+    items = r.Items,
+    error = r.Error
+};
+
 // POST /api/contacts/import - importacion masiva por telefono.
 // Body: {"tag":"agenda-whatsapp","items":[{"phone":"573001234567","name":"Ana"}]}
 app.MapPost("/api/contacts/import", async (

@@ -11,7 +11,7 @@ namespace CubotRedManager.Application.Tenancy;
 
 /// <summary>Mensaje con el contacto. Source: "cubot" (guardado por el webhook en la bandeja) |
 /// "telefono" (historial leido del telefono via Evolution). Direction: "in" (del contacto) | "out".</summary>
-public sealed record ContactMessageDto(string Source, string Direction, DateTimeOffset? SentAt, string Type, string Text, string? LineName);
+public sealed record ContactMessageDto(string Source, string Direction, DateTimeOffset? SentAt, string Type, string Text, string? LineName, string? Id = null);
 
 public sealed record ContactMessagesDto(
     Guid ContactId,
@@ -139,7 +139,7 @@ public sealed class ContactAiService : IContactAiService
                     stored.Add((m.ExternalId, new ContactMessageDto("cubot",
                         m.Direction == MessageDirection.Inbound ? "in" : "out",
                         m.SentAt, m.MessageType, text,
-                        lineId is Guid lid ? lineNames.GetValueOrDefault(lid) : null)));
+                        lineId is Guid lid ? lineNames.GetValueOrDefault(lid) : null, m.ExternalId)));
                 }
             }
         }
@@ -153,7 +153,7 @@ public sealed class ContactAiService : IContactAiService
             var known = stored.Where(s => s.ExternalId is not null).Select(s => s.ExternalId!).ToHashSet();
             phone = hist.Messages
                 .Where(m => m.ExternalId is null || !known.Contains(m.ExternalId))
-                .Select(m => new ContactMessageDto("telefono", m.Direction, m.SentAt, m.Type, m.Text, m.LineName))
+                .Select(m => new ContactMessageDto("telefono", m.Direction, m.SentAt, m.Type, m.Text, m.LineName, m.ExternalId))
                 .ToList();
         }
 

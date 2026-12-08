@@ -34,9 +34,16 @@ public sealed record EvolutionContactsResult(bool Ok, IReadOnlyList<EvolutionCon
 
 /// <summary>Mensaje del historial de un chat guardado por la instancia. Text es el texto o el caption;
 /// para audio/sticker/etc. sin texto se devuelve una etiqueta tipo "[audio]".</summary>
-public sealed record EvolutionMessageInfo(string? Id, bool FromMe, DateTimeOffset? SentAt, string Type, string Text);
+public sealed record EvolutionMessageInfo(string? Id, bool FromMe, DateTimeOffset? SentAt, string Type, string Text, string? RemoteJid = null);
 
-public sealed record EvolutionMessagesResult(bool Ok, IReadOnlyList<EvolutionMessageInfo> Messages, string? Error);
+/// <summary>Total/Pages vienen del store de Evolution (messages.total / messages.pages) cuando los informa.</summary>
+public sealed record EvolutionMessagesResult(bool Ok, IReadOnlyList<EvolutionMessageInfo> Messages, string? Error, int? Total = null, int? Pages = null);
+
+/// <summary>Chat guardado por la instancia. RemoteJid puede ser "...@s.whatsapp.net" (numero) o "...@lid"
+/// (identificador de privacidad de WhatsApp, sin numero visible).</summary>
+public sealed record EvolutionChatInfo(string RemoteJid, string? Name, DateTimeOffset? LastMessageAt);
+
+public sealed record EvolutionChatsResult(bool Ok, IReadOnlyList<EvolutionChatInfo> Chats, string? Error);
 
 /// <summary>Cliente HTTP del servidor Evolution API. Implementacion en Infrastructure.</summary>
 public interface IEvolutionApiClient
@@ -61,6 +68,12 @@ public interface IEvolutionApiClient
 
     /// <summary>Historial de mensajes de un chat (POST /chat/findMessages/{instance}), los mas recientes primero.</summary>
     Task<EvolutionMessagesResult> FetchMessagesAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>Una pagina del historial de un chat (page 1 = los mas recientes). pageSize 1-500.</summary>
+    Task<EvolutionMessagesResult> FetchMessagesPageAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int page, int pageSize, CancellationToken cancellationToken = default);
+
+    /// <summary>Lista los chats guardados por la instancia (POST /chat/findChats/{instance}).</summary>
+    Task<EvolutionChatsResult> FetchChatsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default);
 }
 
 public interface IEvolutionMasterConfigService

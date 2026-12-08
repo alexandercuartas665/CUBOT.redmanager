@@ -250,13 +250,18 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
         catch (Exception ex) { return new EvolutionContactsResult(false, contacts, ex.Message); }
     }
 
-    public async Task<EvolutionMessagesResult> FetchMessagesAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int limit, CancellationToken cancellationToken = default)
+    public Task<EvolutionMessagesResult> FetchMessagesAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int limit, CancellationToken cancellationToken = default)
+        => FetchMessagesPageAsync(baseUrl, apiKey, instanceName, remoteJid, 1, limit, cancellationToken);
+
+    public async Task<EvolutionMessagesResult> FetchMessagesPageAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, int page, int pageSize, CancellationToken cancellationToken = default)
     {
         var list = new List<EvolutionMessageInfo>();
+        int? total = null, pages = null;
         try
         {
             // Evolution v2: { where:{ key:{ remoteJid } }, page, offset } -> offset = tamano de pagina.
-            var body = new { where = new { key = new { remoteJid } }, page = 1, offset = Math.Clamp(limit, 1, 500) };
+            // Responde { messages:{ total, pages, currentPage, records:[...] } } ordenado del mas reciente al mas antiguo.
+            var body = new { where = new { key = new { remoteJid } }, page = Math.Max(1, page), offset = Math.Clamp(pageSize, 1, 500) };
             using var resp = await SendAsync(HttpMethod.Post, baseUrl, $"/chat/findMessages/{Uri.EscapeDataString(instanceName)}",
                 apiKey, JsonContent.Create(body), cancellationToken, TimeSpan.FromSeconds(60));
             var json = await resp.Content.ReadAsStringAsync(cancellationToken);
@@ -272,18 +277,25 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
             else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("messages", out var m))
             {
                 if (m.ValueKind == JsonValueKind.Array) { arr = m; found = true; }
-                else if (m.ValueKind == JsonValueKind.Object && m.TryGetProperty("records", out var r) && r.ValueKind == JsonValueKind.Array) { arr = r; found = true; }
+                else if (m.ValueKind == JsonValueKind.Object && m.TryGetProperty("records", out var r) && r.ValueKind == JsonValueKind.Array)
+                {
+                    arr = r; found = true;
+                    total = TryInt(m, "total");
+                    pages = TryInt(m, "pages");
+                }
             }
-            if (!found) { return new EvolutionMessagesResult(true, list, null); }
+            if (!found) { return new EvolutionMessagesResult(true, list, null, total ?? 0, pages ?? 0); }
 
             foreach (var item in arr.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object) { continue; }
                 string? id = null;
+                string? jid = null;
                 bool fromMe = false;
                 if (item.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.Object)
                 {
                     id = TryStr(key, "id");
+                    jid = TryStr(key, "remoteJid");
                     fromMe = key.TryGetProperty("fromMe", out var fm) && fm.ValueKind == JsonValueKind.True;
                 }
                 var type = TryStr(item, "messageType") ?? "unknown";
@@ -301,11 +313,60 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
                     if (type is "protocolMessage" or "reactionMessage" or "senderKeyDistributionMessage" or "messageContextInfo") { continue; }
                     text = "[" + type.Replace("Message", string.Empty) + "]";
                 }
-                list.Add(new EvolutionMessageInfo(id, fromMe, sentAt, type, text));
+                list.Add(new EvolutionMessageInfo(id, fromMe, sentAt, type, text, jid));
             }
-            return new EvolutionMessagesResult(true, list, null);
+            return new EvolutionMessagesResult(true, list, null, total, pages);
         }
         catch (Exception ex) { return new EvolutionMessagesResult(false, list, ex.Message); }
+    }
+
+    public async Task<EvolutionChatsResult> FetchChatsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default)
+    {
+        var chats = new List<EvolutionChatInfo>();
+        try
+        {
+            using var resp = await SendAsync(HttpMethod.Post, baseUrl, $"/chat/findChats/{Uri.EscapeDataString(instanceName)}",
+                apiKey, JsonContent.Create(new { where = new { } }), cancellationToken, TimeSpan.FromSeconds(90));
+            var json = await resp.Content.ReadAsStringAsync(cancellationToken);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new EvolutionChatsResult(false, chats, $"HTTP {(int)resp.StatusCode}: {Trim(json)}");
+            }
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            JsonElement arr;
+            if (root.ValueKind == JsonValueKind.Array) { arr = root; }
+            else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("chats", out var c) && c.ValueKind == JsonValueKind.Array) { arr = c; }
+            else { return new EvolutionChatsResult(true, chats, null); }
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) { continue; }
+                var jid = TryStr(item, "remoteJid") ?? TryStr(item, "id");
+                if (string.IsNullOrWhiteSpace(jid)) { continue; }
+                DateTimeOffset? last = null;
+                if (item.TryGetProperty("lastMessage", out var lm) && lm.ValueKind == JsonValueKind.Object
+                    && lm.TryGetProperty("messageTimestamp", out var ts))
+                {
+                    long secs = 0;
+                    if (ts.ValueKind == JsonValueKind.Number && ts.TryGetInt64(out var n)) { secs = n; }
+                    else if (ts.ValueKind == JsonValueKind.String && long.TryParse(ts.GetString(), out var n2)) { secs = n2; }
+                    if (secs > 0) { last = secs > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(secs) : DateTimeOffset.FromUnixTimeSeconds(secs); }
+                }
+                if (last is null && DateTimeOffset.TryParse(TryStr(item, "updatedAt"), out var up)) { last = up; }
+                chats.Add(new EvolutionChatInfo(jid, TryStr(item, "pushName") ?? TryStr(item, "name"), last));
+            }
+            return new EvolutionChatsResult(true, chats, null);
+        }
+        catch (Exception ex) { return new EvolutionChatsResult(false, chats, ex.Message); }
+    }
+
+    private static int? TryInt(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var v)) { return null; }
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)) { return n; }
+        if (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out var n2)) { return n2; }
+        return null;
     }
 
     /// <summary>Saca el texto legible de un objeto "message" de Baileys (texto, caption o nombre de archivo).</summary>
