@@ -141,3 +141,13 @@ Respuesta de 8 y 9:
 - Lo que no este en el store de Evolution no existe para la API. Al vincular el telefono por QR,
   WhatsApp solo entrega el historial reciente (en la practica ~3 meses) salvo que la instancia
   tenga `syncFullHistory` activo ANTES de escanear el QR.
+
+### Chats @lid (v0.8.5)
+WhatsApp mueve muchas conversaciones a un identificador de privacidad `...@lid`. Evolution guarda el
+numero real en `key.remoteJidAlt` de los mensajes; CUBOT lo usa para:
+- `/chats`: los chats `kind=lid` traen `phone` y `altJid` cuando se conoce, y por eso `contactId`.
+- `/messages`, `ai-context`, `phone-messages` y `/whatsapp-lines/{id}/messages?phone=` leen el chat
+  por numero Y sus chats @lid. La respuesta paginada trae `remoteJids` (chats leidos); las paginas
+  van primero por el @lid (lo mas reciente) y luego por el numero.
+- Un chat @lid sin `phone` (WhatsApp no informo el numero en su ultimo mensaje) se puede leer igual
+  con `/whatsapp-lines/{id}/messages?jid=<lid>`, pero no se puede ligar a un contacto.
