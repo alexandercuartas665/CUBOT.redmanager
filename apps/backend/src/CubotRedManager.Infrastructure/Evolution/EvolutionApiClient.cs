@@ -361,6 +361,18 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
         catch (Exception ex) { return new EvolutionChatsResult(false, chats, ex.Message); }
     }
 
+    public async Task<string?> PostChatRawAsync(string baseUrl, string apiKey, string action, string instanceName, object body, CancellationToken cancellationToken = default)
+    {
+        if (action is not ("findChats" or "findContacts" or "findMessages")) { return null; }
+        try
+        {
+            using var resp = await SendAsync(HttpMethod.Post, baseUrl, $"/chat/{action}/{Uri.EscapeDataString(instanceName)}",
+                apiKey, JsonContent.Create(body), cancellationToken, TimeSpan.FromSeconds(90));
+            return resp.IsSuccessStatusCode ? await resp.Content.ReadAsStringAsync(cancellationToken) : null;
+        }
+        catch { return null; }
+    }
+
     private static int? TryInt(JsonElement obj, string name)
     {
         if (!obj.TryGetProperty(name, out var v)) { return null; }

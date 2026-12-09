@@ -426,6 +426,83 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         return new LineMessagesPage(true, line!.Id, line.InstanceName, jid, p, size, res.Total, res.Pages, hasMore, items, null);
     }
 
+    public async Task<object> ProbeLidAsync(Guid lineId, int take, CancellationToken cancellationToken = default)
+    {
+        var (line, server, error) = await ResolveReadableLineAsync(lineId, cancellationToken);
+        if (error is not null) { return new { ok = false, error }; }
+        var (baseUrl, apiKey) = server!.Value;
+        var inst = EvoInstance(line!);
+
+        static List<System.Text.Json.JsonElement> Records(string? raw, string wrapper)
+        {
+            var list = new List<System.Text.Json.JsonElement>();
+            if (string.IsNullOrWhiteSpace(raw)) { return list; }
+            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+            var r = doc.RootElement;
+            System.Text.Json.JsonElement arr = default;
+            if (r.ValueKind == System.Text.Json.JsonValueKind.Array) { arr = r; }
+            else if (r.ValueKind == System.Text.Json.JsonValueKind.Object && r.TryGetProperty(wrapper, out var w))
+            {
+                if (w.ValueKind == System.Text.Json.JsonValueKind.Array) { arr = w; }
+                else if (w.ValueKind == System.Text.Json.JsonValueKind.Object && w.TryGetProperty("records", out var rec)) { arr = rec; }
+            }
+            if (arr.ValueKind == System.Text.Json.JsonValueKind.Array) { foreach (var e in arr.EnumerateArray()) { list.Add(e.Clone()); } }
+            return list;
+        }
+        static string? S(System.Text.Json.JsonElement e, string p) =>
+            e.ValueKind == System.Text.Json.JsonValueKind.Object && e.TryGetProperty(p, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
+        // Solo valores escalares (sin objetos anidados como "message"): nombres, jids, fechas, ids.
+        static Dictionary<string, object?> Flat(System.Text.Json.JsonElement e, params string[] keepObjects)
+        {
+            var d = new Dictionary<string, object?>();
+            if (e.ValueKind != System.Text.Json.JsonValueKind.Object) { return d; }
+            foreach (var p in e.EnumerateObject())
+            {
+                if (p.Name is "message" or "profilePicUrl" or "profilePictureUrl") { d[p.Name] = "(omitido)"; continue; }
+                d[p.Name] = p.Value.ValueKind switch
+                {
+                    System.Text.Json.JsonValueKind.Object => keepObjects.Contains(p.Name) ? Flat(p.Value) : "(objeto: " + string.Join(",", p.Value.EnumerateObject().Select(x => x.Name)) + ")",
+                    System.Text.Json.JsonValueKind.Array => "(arreglo)",
+                    _ => p.Value.ToString()
+                };
+            }
+            return d;
+        }
+
+        var chats = Records(await _client.PostChatRawAsync(baseUrl, apiKey, "findChats", inst, new { where = new { } }, cancellationToken), "chats");
+        var contacts = Records(await _client.PostChatRawAsync(baseUrl, apiKey, "findContacts", inst, new { where = new { } }, cancellationToken), "contacts");
+        var lidChats = chats.Where(c => (S(c, "remoteJid") ?? S(c, "id") ?? "").EndsWith("@lid", StringComparison.OrdinalIgnoreCase)).Take(Math.Clamp(take, 1, 10)).ToList();
+
+        var chatProps = chats.SelectMany(c => c.ValueKind == System.Text.Json.JsonValueKind.Object ? c.EnumerateObject().Select(p => p.Name) : Enumerable.Empty<string>()).Distinct().ToList();
+        var contactProps = contacts.SelectMany(c => c.ValueKind == System.Text.Json.JsonValueKind.Object ? c.EnumerateObject().Select(p => p.Name) : Enumerable.Empty<string>()).Distinct().ToList();
+        var lidContacts = contacts.Count(c => (S(c, "remoteJid") ?? S(c, "id") ?? "").EndsWith("@lid", StringComparison.OrdinalIgnoreCase));
+
+        var samples = new List<object>();
+        foreach (var chat in lidChats)
+        {
+            var jid = S(chat, "remoteJid") ?? S(chat, "id")!;
+            var lidNum = jid.Split('@')[0];
+            var msgs = Records(await _client.PostChatRawAsync(baseUrl, apiKey, "findMessages", inst,
+                new { where = new { key = new { remoteJid = jid } }, page = 1, offset = 5 }, cancellationToken), "messages");
+            // Contactos cuyo cualquier campo escalar mencione el numero del lid.
+            var related = contacts.Where(c => c.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && c.EnumerateObject().Any(p => p.Value.ValueKind == System.Text.Json.JsonValueKind.String && (p.Value.GetString() ?? "").Contains(lidNum)))
+                .Take(3).Select(c => Flat(c)).ToList();
+            samples.Add(new
+            {
+                chat = Flat(chat, "lastMessage", "key"),
+                lastMessageKey = chat.TryGetProperty("lastMessage", out var lm) && lm.ValueKind == System.Text.Json.JsonValueKind.Object && lm.TryGetProperty("key", out var lk) ? Flat(lk) : null,
+                contactsMentioningLid = related,
+                messages = msgs.Select(m => new
+                {
+                    key = m.TryGetProperty("key", out var k) ? Flat(k) : null,
+                    topLevel = Flat(m)
+                }).ToList()
+            });
+        }
+        return new { ok = true, totalChats = chats.Count, lidChatsTotal = chats.Count(c => (S(c, "remoteJid") ?? S(c, "id") ?? "").EndsWith("@lid")), chatProps, totalContacts = contacts.Count, lidContacts, contactProps, samples };
+    }
+
     private static bool IsDirectChatJid(string? jid) =>
         !string.IsNullOrWhiteSpace(jid)
         && (jid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase) || jid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase));

@@ -935,6 +935,22 @@ app.MapGet("/api/whatsapp-lines/{id:guid}/chats", async (
     finally { ambient.Set(null, null); }
 }).AllowAnonymous().DisableAntiforgery();
 
+// DIAGNOSTICO temporal (v0.8.4): campos de identificacion de chats @lid en Evolution, sin texto de mensajes.
+app.MapGet("/api/whatsapp-lines/{id:guid}/lid-probe", async (
+    Guid id,
+    HttpContext http,
+    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
+    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
+    CubotRedManager.Application.Tenancy.IWhatsAppConnectorService connector,
+    int? take,
+    CancellationToken ct) =>
+{
+    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
+    if (ident is null) { return Results.Unauthorized(); }
+    try { return Results.Ok(await connector.ProbeLidAsync(id, take ?? 3, ct)); }
+    finally { ambient.Set(null, null); }
+}).AllowAnonymous().DisableAntiforgery();
+
 // GET /api/whatsapp-lines/{id}/messages?jid=<remoteJid>|phone=<digitos>&page=1&pageSize=200
 // Historial paginado de un chat de la linea (incluye chats @lid). page 1 = lo mas reciente;
 // dentro de cada pagina los mensajes van del mas antiguo al mas reciente.

@@ -74,6 +74,10 @@ public interface IEvolutionApiClient
 
     /// <summary>Lista los chats guardados por la instancia (POST /chat/findChats/{instance}).</summary>
     Task<EvolutionChatsResult> FetchChatsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default);
+
+    /// <summary>DIAGNOSTICO: POST crudo a un endpoint /chat/* de la instancia. Devuelve el cuerpo JSON o null.
+    /// Quien lo use debe sanear la respuesta (nunca exponer texto de mensajes).</summary>
+    Task<string?> PostChatRawAsync(string baseUrl, string apiKey, string action, string instanceName, object body, CancellationToken cancellationToken = default);
 }
 
 public interface IEvolutionMasterConfigService

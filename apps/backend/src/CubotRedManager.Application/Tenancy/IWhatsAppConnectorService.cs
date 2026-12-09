@@ -54,6 +54,10 @@ public interface IWhatsAppConnectorService
 
     /// <summary>Una pagina del historial de un chat de la linea. page 1 = los mas recientes; dentro de la
     /// pagina los mensajes van del mas antiguo al mas reciente. pageSize 1-500.</summary>
+    /// <summary>DIAGNOSTICO temporal: campos de identificacion que Evolution guarda para chats @lid
+    /// (claves de mensajes, ficha del chat, ficha del contacto). Nunca incluye texto de mensajes.</summary>
+    Task<object> ProbeLidAsync(Guid lineId, int take, CancellationToken cancellationToken = default);
+
     Task<LineMessagesPage> FetchLineMessagesPageAsync(Guid lineId, string remoteJid, int page, int pageSize, CancellationToken cancellationToken = default);
 
     /// <summary>Envia una reaccion (emoji) al mensaje entrante identificado por externalId.</summary>
