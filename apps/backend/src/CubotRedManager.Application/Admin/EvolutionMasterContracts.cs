@@ -34,14 +34,16 @@ public sealed record EvolutionContactsResult(bool Ok, IReadOnlyList<EvolutionCon
 
 /// <summary>Mensaje del historial de un chat guardado por la instancia. Text es el texto o el caption;
 /// para audio/sticker/etc. sin texto se devuelve una etiqueta tipo "[audio]".</summary>
-public sealed record EvolutionMessageInfo(string? Id, bool FromMe, DateTimeOffset? SentAt, string Type, string Text, string? RemoteJid = null);
+/// RemoteJidAlt: en chats "@lid" WhatsApp manda el JID real con numero ("573...@s.whatsapp.net") en key.remoteJidAlt.
+public sealed record EvolutionMessageInfo(string? Id, bool FromMe, DateTimeOffset? SentAt, string Type, string Text, string? RemoteJid = null, string? RemoteJidAlt = null);
 
 /// <summary>Total/Pages vienen del store de Evolution (messages.total / messages.pages) cuando los informa.</summary>
 public sealed record EvolutionMessagesResult(bool Ok, IReadOnlyList<EvolutionMessageInfo> Messages, string? Error, int? Total = null, int? Pages = null);
 
 /// <summary>Chat guardado por la instancia. RemoteJid puede ser "...@s.whatsapp.net" (numero) o "...@lid"
 /// (identificador de privacidad de WhatsApp, sin numero visible).</summary>
-public sealed record EvolutionChatInfo(string RemoteJid, string? Name, DateTimeOffset? LastMessageAt);
+/// AltJid: JID con numero asociado a un chat "@lid" (sale de lastMessage.key.remoteJidAlt); null si no se conoce.
+public sealed record EvolutionChatInfo(string RemoteJid, string? Name, DateTimeOffset? LastMessageAt, string? AltJid = null);
 
 public sealed record EvolutionChatsResult(bool Ok, IReadOnlyList<EvolutionChatInfo> Chats, string? Error);
 
@@ -74,10 +76,6 @@ public interface IEvolutionApiClient
 
     /// <summary>Lista los chats guardados por la instancia (POST /chat/findChats/{instance}).</summary>
     Task<EvolutionChatsResult> FetchChatsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default);
-
-    /// <summary>DIAGNOSTICO: POST crudo a un endpoint /chat/* de la instancia. Devuelve el cuerpo JSON o null.
-    /// Quien lo use debe sanear la respuesta (nunca exponer texto de mensajes).</summary>
-    Task<string?> PostChatRawAsync(string baseUrl, string apiKey, string action, string instanceName, object body, CancellationToken cancellationToken = default);
 }
 
 public interface IEvolutionMasterConfigService

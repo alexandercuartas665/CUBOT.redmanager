@@ -291,11 +291,13 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
                 if (item.ValueKind != JsonValueKind.Object) { continue; }
                 string? id = null;
                 string? jid = null;
+                string? jidAlt = null;
                 bool fromMe = false;
                 if (item.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.Object)
                 {
                     id = TryStr(key, "id");
                     jid = TryStr(key, "remoteJid");
+                    jidAlt = TryStr(key, "remoteJidAlt");
                     fromMe = key.TryGetProperty("fromMe", out var fm) && fm.ValueKind == JsonValueKind.True;
                 }
                 var type = TryStr(item, "messageType") ?? "unknown";
@@ -313,7 +315,7 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
                     if (type is "protocolMessage" or "reactionMessage" or "senderKeyDistributionMessage" or "messageContextInfo") { continue; }
                     text = "[" + type.Replace("Message", string.Empty) + "]";
                 }
-                list.Add(new EvolutionMessageInfo(id, fromMe, sentAt, type, text, jid));
+                list.Add(new EvolutionMessageInfo(id, fromMe, sentAt, type, text, jid, jidAlt));
             }
             return new EvolutionMessagesResult(true, list, null, total, pages);
         }
@@ -345,6 +347,15 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
                 var jid = TryStr(item, "remoteJid") ?? TryStr(item, "id");
                 if (string.IsNullOrWhiteSpace(jid)) { continue; }
                 DateTimeOffset? last = null;
+                string? alt = TryStr(item, "remoteJidAlt");
+                string? lastName = null;
+                if (item.TryGetProperty("lastMessage", out var lmk) && lmk.ValueKind == JsonValueKind.Object
+                    && lmk.TryGetProperty("key", out var lk) && lk.ValueKind == JsonValueKind.Object)
+                {
+                    alt ??= TryStr(lk, "remoteJidAlt");
+                    // pushName del ultimo mensaje es el nombre del contacto solo si lo escribio el.
+                    if (!(lk.TryGetProperty("fromMe", out var fm) && fm.ValueKind == JsonValueKind.True)) { lastName = TryStr(lmk, "pushName"); }
+                }
                 if (item.TryGetProperty("lastMessage", out var lm) && lm.ValueKind == JsonValueKind.Object
                     && lm.TryGetProperty("messageTimestamp", out var ts))
                 {
@@ -354,23 +365,13 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
                     if (secs > 0) { last = secs > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(secs) : DateTimeOffset.FromUnixTimeSeconds(secs); }
                 }
                 if (last is null && DateTimeOffset.TryParse(TryStr(item, "updatedAt"), out var up)) { last = up; }
-                chats.Add(new EvolutionChatInfo(jid, TryStr(item, "pushName") ?? TryStr(item, "name"), last));
+                var name = TryStr(item, "pushName") ?? TryStr(item, "name");
+                if (string.IsNullOrWhiteSpace(name)) { name = string.IsNullOrWhiteSpace(lastName) ? null : lastName; }
+                chats.Add(new EvolutionChatInfo(jid, name, last, alt));
             }
             return new EvolutionChatsResult(true, chats, null);
         }
         catch (Exception ex) { return new EvolutionChatsResult(false, chats, ex.Message); }
-    }
-
-    public async Task<string?> PostChatRawAsync(string baseUrl, string apiKey, string action, string instanceName, object body, CancellationToken cancellationToken = default)
-    {
-        if (action is not ("findChats" or "findContacts" or "findMessages")) { return null; }
-        try
-        {
-            using var resp = await SendAsync(HttpMethod.Post, baseUrl, $"/chat/{action}/{Uri.EscapeDataString(instanceName)}",
-                apiKey, JsonContent.Create(body), cancellationToken, TimeSpan.FromSeconds(90));
-            return resp.IsSuccessStatusCode ? await resp.Content.ReadAsStringAsync(cancellationToken) : null;
-        }
-        catch { return null; }
     }
 
     private static int? TryInt(JsonElement obj, string name)

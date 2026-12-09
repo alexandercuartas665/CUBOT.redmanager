@@ -926,28 +926,12 @@ app.MapGet("/api/whatsapp-lines/{id:guid}/chats", async (
         }
         var all = res.Chats
             .Where(c => string.IsNullOrWhiteSpace(kind) || kind == "all" || string.Equals(c.Kind, kind, StringComparison.OrdinalIgnoreCase))
-            .Select(c => new { c.RemoteJid, c.Kind, c.Phone, c.Name, c.LastMessageAt, ContactId = Match(c.Phone) })
+            .Select(c => new { c.RemoteJid, c.Kind, c.Phone, c.AltJid, c.Name, c.LastMessageAt, ContactId = Match(c.Phone) })
             .Where(c => onlyUnmatched != true || c.ContactId is null)
             .ToList();
         var items = all.Skip((p - 1) * size).Take(size).ToList();
         return Results.Ok(new { ok = true, lineId = id, total = all.Count, page = p, pageSize = size, hasMore = p * size < all.Count, items, error = (string?)null });
     }
-    finally { ambient.Set(null, null); }
-}).AllowAnonymous().DisableAntiforgery();
-
-// DIAGNOSTICO temporal (v0.8.4): campos de identificacion de chats @lid en Evolution, sin texto de mensajes.
-app.MapGet("/api/whatsapp-lines/{id:guid}/lid-probe", async (
-    Guid id,
-    HttpContext http,
-    CubotRedManager.Application.Tenancy.IApiTokenService tokens,
-    CubotRedManager.Application.Abstractions.IAmbientTenantOverride ambient,
-    CubotRedManager.Application.Tenancy.IWhatsAppConnectorService connector,
-    int? take,
-    CancellationToken ct) =>
-{
-    var ident = await AuthenticateApiTokenAsync(http, tokens, ambient);
-    if (ident is null) { return Results.Unauthorized(); }
-    try { return Results.Ok(await connector.ProbeLidAsync(id, take ?? 3, ct)); }
     finally { ambient.Set(null, null); }
 }).AllowAnonymous().DisableAntiforgery();
 
@@ -1032,6 +1016,7 @@ static object ToPagePayload(CubotRedManager.Application.Tenancy.LineMessagesPage
     lineId = r.LineId,
     lineName = r.LineName,
     remoteJid = r.RemoteJid,
+    remoteJids = r.RemoteJids,
     page = r.Page,
     pageSize = r.PageSize,
     totalCount = r.Total,

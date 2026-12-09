@@ -370,10 +370,17 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         var errors = new List<string>();
         foreach (var line in lines)
         {
-            var res = await _client.FetchMessagesAsync(baseUrl, apiKey, EvoInstance(line), digits + "@s.whatsapp.net", n, cancellationToken);
-            if (!res.Ok) { errors.Add($"{line.InstanceName}: {res.Error}"); continue; }
-            all.AddRange(res.Messages.Select(m => new PhoneHistoryMessageDto(
-                m.Id, line.Id, line.InstanceName, m.FromMe ? "out" : "in", m.SentAt, m.Type, m.Text)));
+            // El chat puede estar bajo el numero y/o bajo un "@lid" (privacidad de WhatsApp): se leen ambos.
+            var lidMap = await GetLidMapAsync(line, baseUrl, apiKey, cancellationToken);
+            var jids = new List<string> { digits + "@s.whatsapp.net" };
+            if (lidMap.TryGetValue(digits, out var lids)) { jids.AddRange(lids); }
+            foreach (var jid in jids)
+            {
+                var res = await _client.FetchMessagesAsync(baseUrl, apiKey, EvoInstance(line), jid, n, cancellationToken);
+                if (!res.Ok) { errors.Add($"{line.InstanceName}: {res.Error}"); continue; }
+                all.AddRange(res.Messages.Select(m => new PhoneHistoryMessageDto(
+                    m.Id, line.Id, line.InstanceName, m.FromMe ? "out" : "in", m.SentAt, m.Type, m.Text)));
+            }
         }
         var ordered = all
             .GroupBy(m => m.ExternalId ?? Guid.NewGuid().ToString())
@@ -398,8 +405,9 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
             .Select(c =>
             {
                 var isUser = c.RemoteJid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase);
-                var phone = isUser ? new string(c.RemoteJid.Split('@')[0].Where(char.IsDigit).ToArray()) : null;
-                return new LineChatDto(c.RemoteJid, isUser ? "user" : "lid", phone, c.Name, c.LastMessageAt);
+                var phone = isUser ? JidDigits(c.RemoteJid)
+                    : c.AltJid is { } alt && alt.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase) ? JidDigits(alt) : null;
+                return new LineChatDto(c.RemoteJid, isUser ? "user" : "lid", phone, c.Name, c.LastMessageAt, isUser ? null : c.AltJid);
             })
             .OrderByDescending(c => c.LastMessageAt ?? DateTimeOffset.MinValue)
             .ToList();
@@ -415,93 +423,82 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         if (!IsDirectChatJid(jid)) { return Fail(null, "remoteJid invalido: debe terminar en @s.whatsapp.net o @lid (no se leen grupos ni estados)."); }
         var (line, server, error) = await ResolveReadableLineAsync(lineId, cancellationToken);
         if (error is not null) { return Fail(line?.InstanceName, error); }
-        var res = await _client.FetchMessagesPageAsync(server!.Value.BaseUrl, server.Value.ApiKey, EvoInstance(line!), jid, p, size, cancellationToken);
+        var (baseUrl, apiKey) = (server!.Value.BaseUrl, server.Value.ApiKey);
+        var inst = EvoInstance(line!);
+
+        // Un numero puede tener ademas chats "@lid" (WhatsApp movio la conversacion a un identificador
+        // de privacidad). Se leen todos: primero los @lid (lo mas reciente) y luego el chat por numero.
+        var jids = new List<string>();
+        if (jid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase))
+        {
+            var lidMap = await GetLidMapAsync(line!, baseUrl, apiKey, cancellationToken);
+            if (lidMap.TryGetValue(JidDigits(jid), out var lids)) { jids.AddRange(lids); }
+        }
+        jids.Add(jid);
+
+        EvolutionMessagesResult res;
+        int? total, totalPages;
+        if (jids.Count == 1)
+        {
+            res = await _client.FetchMessagesPageAsync(baseUrl, apiKey, inst, jid, p, size, cancellationToken);
+            total = res.Total; totalPages = res.Pages;
+        }
+        else
+        {
+            // Paginacion virtual: las paginas de cada chat se encadenan (ver orden arriba).
+            var counts = new List<(string Jid, int Total)>();
+            foreach (var j in jids)
+            {
+                var probe = await _client.FetchMessagesPageAsync(baseUrl, apiKey, inst, j, 1, 1, cancellationToken);
+                if (!probe.Ok) { return Fail(line!.InstanceName, probe.Error ?? "Error leyendo Evolution."); }
+                counts.Add((j, probe.Total ?? probe.Messages.Count));
+            }
+            counts = counts.Where(c => c.Total > 0).ToList();
+            total = counts.Sum(c => c.Total);
+            totalPages = counts.Sum(c => (c.Total + size - 1) / size);
+            var remaining = p;
+            (string Jid, int Page)? target = null;
+            foreach (var c in counts)
+            {
+                var cp = (c.Total + size - 1) / size;
+                if (remaining <= cp) { target = (c.Jid, remaining); break; }
+                remaining -= cp;
+            }
+            res = target is { } t
+                ? await _client.FetchMessagesPageAsync(baseUrl, apiKey, inst, t.Jid, t.Page, size, cancellationToken)
+                : new EvolutionMessagesResult(true, Array.Empty<EvolutionMessageInfo>(), null);
+        }
         if (!res.Ok) { return Fail(line!.InstanceName, res.Error ?? "Error leyendo Evolution."); }
         var items = res.Messages
             .OrderBy(m => m.SentAt ?? DateTimeOffset.MinValue)
             .Select(m => new LineMessageDto(m.Id, m.SentAt, m.FromMe ? "out" : "in", m.Type, m.Text, m.RemoteJid ?? jid))
             .ToList();
         // Si Evolution informa paginas, se usa; si no, se asume que hay mas cuando la pagina vino llena.
-        var hasMore = res.Pages is int pages ? p < pages : res.Messages.Count >= size;
-        return new LineMessagesPage(true, line!.Id, line.InstanceName, jid, p, size, res.Total, res.Pages, hasMore, items, null);
+        var hasMore = totalPages is int pages ? p < pages : res.Messages.Count >= size;
+        return new LineMessagesPage(true, line!.Id, line.InstanceName, jid, p, size, total, totalPages, hasMore, items, null, jids);
     }
 
-    public async Task<object> ProbeLidAsync(Guid lineId, int take, CancellationToken cancellationToken = default)
+    // Mapa numero -> chats "@lid" de una instancia, armado con lastMessage.key.remoteJidAlt de findChats.
+    // Cache corto por instancia para no pedir la lista de chats en cada lectura.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset At, Dictionary<string, List<string>> Map)> LidMapCache = new();
+
+    private async Task<Dictionary<string, List<string>>> GetLidMapAsync(WhatsAppLine line, string baseUrl, string apiKey, CancellationToken cancellationToken)
     {
-        var (line, server, error) = await ResolveReadableLineAsync(lineId, cancellationToken);
-        if (error is not null) { return new { ok = false, error }; }
-        var (baseUrl, apiKey) = server!.Value;
-        var inst = EvoInstance(line!);
-
-        static List<System.Text.Json.JsonElement> Records(string? raw, string wrapper)
-        {
-            var list = new List<System.Text.Json.JsonElement>();
-            if (string.IsNullOrWhiteSpace(raw)) { return list; }
-            using var doc = System.Text.Json.JsonDocument.Parse(raw);
-            var r = doc.RootElement;
-            System.Text.Json.JsonElement arr = default;
-            if (r.ValueKind == System.Text.Json.JsonValueKind.Array) { arr = r; }
-            else if (r.ValueKind == System.Text.Json.JsonValueKind.Object && r.TryGetProperty(wrapper, out var w))
-            {
-                if (w.ValueKind == System.Text.Json.JsonValueKind.Array) { arr = w; }
-                else if (w.ValueKind == System.Text.Json.JsonValueKind.Object && w.TryGetProperty("records", out var rec)) { arr = rec; }
-            }
-            if (arr.ValueKind == System.Text.Json.JsonValueKind.Array) { foreach (var e in arr.EnumerateArray()) { list.Add(e.Clone()); } }
-            return list;
-        }
-        static string? S(System.Text.Json.JsonElement e, string p) =>
-            e.ValueKind == System.Text.Json.JsonValueKind.Object && e.TryGetProperty(p, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
-        // Solo valores escalares (sin objetos anidados como "message"): nombres, jids, fechas, ids.
-        static Dictionary<string, object?> Flat(System.Text.Json.JsonElement e, params string[] keepObjects)
-        {
-            var d = new Dictionary<string, object?>();
-            if (e.ValueKind != System.Text.Json.JsonValueKind.Object) { return d; }
-            foreach (var p in e.EnumerateObject())
-            {
-                if (p.Name is "message" or "profilePicUrl" or "profilePictureUrl") { d[p.Name] = "(omitido)"; continue; }
-                d[p.Name] = p.Value.ValueKind switch
-                {
-                    System.Text.Json.JsonValueKind.Object => keepObjects.Contains(p.Name) ? Flat(p.Value) : "(objeto: " + string.Join(",", p.Value.EnumerateObject().Select(x => x.Name)) + ")",
-                    System.Text.Json.JsonValueKind.Array => "(arreglo)",
-                    _ => p.Value.ToString()
-                };
-            }
-            return d;
-        }
-
-        var chats = Records(await _client.PostChatRawAsync(baseUrl, apiKey, "findChats", inst, new { where = new { } }, cancellationToken), "chats");
-        var contacts = Records(await _client.PostChatRawAsync(baseUrl, apiKey, "findContacts", inst, new { where = new { } }, cancellationToken), "contacts");
-        var lidChats = chats.Where(c => (S(c, "remoteJid") ?? S(c, "id") ?? "").EndsWith("@lid", StringComparison.OrdinalIgnoreCase)).Take(Math.Clamp(take, 1, 10)).ToList();
-
-        var chatProps = chats.SelectMany(c => c.ValueKind == System.Text.Json.JsonValueKind.Object ? c.EnumerateObject().Select(p => p.Name) : Enumerable.Empty<string>()).Distinct().ToList();
-        var contactProps = contacts.SelectMany(c => c.ValueKind == System.Text.Json.JsonValueKind.Object ? c.EnumerateObject().Select(p => p.Name) : Enumerable.Empty<string>()).Distinct().ToList();
-        var lidContacts = contacts.Count(c => (S(c, "remoteJid") ?? S(c, "id") ?? "").EndsWith("@lid", StringComparison.OrdinalIgnoreCase));
-
-        var samples = new List<object>();
-        foreach (var chat in lidChats)
-        {
-            var jid = S(chat, "remoteJid") ?? S(chat, "id")!;
-            var lidNum = jid.Split('@')[0];
-            var msgs = Records(await _client.PostChatRawAsync(baseUrl, apiKey, "findMessages", inst,
-                new { where = new { key = new { remoteJid = jid } }, page = 1, offset = 5 }, cancellationToken), "messages");
-            // Contactos cuyo cualquier campo escalar mencione el numero del lid.
-            var related = contacts.Where(c => c.ValueKind == System.Text.Json.JsonValueKind.Object
-                    && c.EnumerateObject().Any(p => p.Value.ValueKind == System.Text.Json.JsonValueKind.String && (p.Value.GetString() ?? "").Contains(lidNum)))
-                .Take(3).Select(c => Flat(c)).ToList();
-            samples.Add(new
-            {
-                chat = Flat(chat, "lastMessage", "key"),
-                lastMessageKey = chat.TryGetProperty("lastMessage", out var lm) && lm.ValueKind == System.Text.Json.JsonValueKind.Object && lm.TryGetProperty("key", out var lk) ? Flat(lk) : null,
-                contactsMentioningLid = related,
-                messages = msgs.Select(m => new
-                {
-                    key = m.TryGetProperty("key", out var k) ? Flat(k) : null,
-                    topLevel = Flat(m)
-                }).ToList()
-            });
-        }
-        return new { ok = true, totalChats = chats.Count, lidChatsTotal = chats.Count(c => (S(c, "remoteJid") ?? S(c, "id") ?? "").EndsWith("@lid")), chatProps, totalContacts = contacts.Count, lidContacts, contactProps, samples };
+        var inst = EvoInstance(line);
+        var now = DateTimeOffset.UtcNow;
+        if (LidMapCache.TryGetValue(inst, out var cached) && now - cached.At < TimeSpan.FromMinutes(10)) { return cached.Map; }
+        var res = await _client.FetchChatsAsync(baseUrl, apiKey, inst, cancellationToken);
+        if (!res.Ok) { return cached.Map ?? new Dictionary<string, List<string>>(); }
+        var map = res.Chats
+            .Where(c => c.RemoteJid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase)
+                     && c.AltJid is not null && c.AltJid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(c => JidDigits(c.AltJid!))
+            .ToDictionary(g => g.Key, g => g.Select(c => c.RemoteJid).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        LidMapCache[inst] = (now, map);
+        return map;
     }
+
+    private static string JidDigits(string jid) => new(jid.Split('@')[0].Split(':')[0].Where(char.IsDigit).ToArray());
 
     private static bool IsDirectChatJid(string? jid) =>
         !string.IsNullOrWhiteSpace(jid)
