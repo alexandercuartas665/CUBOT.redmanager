@@ -94,6 +94,7 @@ public static class DependencyInjection
         services.AddScoped<IPipelineService, PipelineService>();
         services.AddScoped<ILeadService, LeadService>();
         services.AddScoped<IContactService, ContactService>();
+        services.AddScoped<CubotRedManager.Application.Marketing.IMarketingService, CubotRedManager.Application.Marketing.MarketingService>();
         services.AddScoped<IContactAiService, ContactAiService>();
         services.AddScoped<IInboxService, InboxService>();
         services.AddScoped<IMessageTemplateService, MessageTemplateService>();

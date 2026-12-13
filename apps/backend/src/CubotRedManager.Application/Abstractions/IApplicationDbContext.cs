@@ -34,6 +34,15 @@ public interface IApplicationDbContext
     DbSet<TaskCardActivity> TaskCardActivities { get; }
     DbSet<TaskCardAttachment> TaskCardAttachments { get; }
     DbSet<Publication> Publications { get; }
+    DbSet<MarketingCampaign> MarketingCampaigns { get; }
+    DbSet<MarketingMediaFile> MarketingMediaFiles { get; }
+    DbSet<MarketingAsset> MarketingAssets { get; }
+    DbSet<MarketingPost> MarketingPosts { get; }
+    DbSet<MarketingPostAsset> MarketingPostAssets { get; }
+    DbSet<MarketingPublication> MarketingPublications { get; }
+    DbSet<MarketingPublicationView> MarketingPublicationViews { get; }
+    DbSet<MarketingPublicationStats> MarketingPublicationStats { get; }
+    DbSet<MarketingPostEvent> MarketingPostEvents { get; }
     DbSet<PublicationTarget> PublicationTargets { get; }
     DbSet<PublicationMedia> PublicationMedias { get; }
     // Pipelines (modulo comercial — PR1 pipelines). Un tenant puede tener varios Pipeline (ej.
@@ -106,4 +115,10 @@ public interface IApplicationDbContext
     DbSet<ContactFieldDefinition> ContactFieldDefinitions { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Suelta las entidades rastreadas. En Blazor Server el DbContext vive todo el circuito: sin esto una
+    /// edicion leeria la copia vieja ya rastreada (y su Version) en lugar de la fila actual.
+    /// </summary>
+    void ClearTracking();
 }

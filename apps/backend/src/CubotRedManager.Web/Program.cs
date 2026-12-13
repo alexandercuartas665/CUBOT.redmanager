@@ -387,6 +387,27 @@ app.MapGet("/api/publications/media/{id:guid}", async (
     return Results.File(media.Content, mime, media.FileName);
 }).RequireAuthorization();
 
+// Estudio de contenido (ADR 0005): binario de un medio de la biblioteca, con sesion y por rangos (video).
+app.MapGet("/estudio/medio/{id:guid}", async (Guid id, IApplicationDbContext db, CancellationToken ct) =>
+{
+    var f = await db.MarketingMediaFiles.AsNoTracking().Where(m => m.Id == id)
+        .Select(m => new { m.Content, m.ContentType, m.FileName }).FirstOrDefaultAsync(ct);
+    if (f?.Content is not { Length: > 0 }) { return Results.NotFound(); }
+    return Results.File(f.Content, f.ContentType, enableRangeProcessing: true);
+}).RequireAuthorization();
+
+// Ruta PUBLICA de un medio: la descargan Evolution, Meta y TikTok al publicar. El token es aleatorio
+// (no derivable del Id) y no expone tenant ni cliente. Sin sesion: se ignora el filtro de tenant.
+app.MapGet("/mk/{name}", async (string name, IApplicationDbContext db, CancellationToken ct) =>
+{
+    var dot = name.IndexOf('.');
+    if (!Guid.TryParseExact(dot < 0 ? name : name[..dot], "N", out var token)) { return Results.NotFound(); }
+    var f = await db.MarketingMediaFiles.IgnoreQueryFilters().AsNoTracking().Where(m => m.PublicToken == token)
+        .Select(m => new { m.Content, m.ContentType }).FirstOrDefaultAsync(ct);
+    if (f?.Content is not { Length: > 0 }) { return Results.NotFound(); }
+    return Results.File(f.Content, f.ContentType, enableRangeProcessing: true);
+}).AllowAnonymous();
+
 // Sirve el binario de un LeadFile (bytea en BD, patron Railway-safe). Tenant-scoped por HasQueryFilter.
 // Uso: <a href="/api/leads/files/{id}" target="_blank"> en el modal detalle del lead.
 app.MapGet("/api/leads/files/{id:guid}", async (

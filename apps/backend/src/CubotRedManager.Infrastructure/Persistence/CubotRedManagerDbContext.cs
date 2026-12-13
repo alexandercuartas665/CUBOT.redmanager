@@ -67,6 +67,15 @@ public class CubotRedManagerDbContext : DbContext, IApplicationDbContext, IDataP
     public DbSet<TaskCardActivity> TaskCardActivities => Set<TaskCardActivity>();
     public DbSet<TaskCardAttachment> TaskCardAttachments => Set<TaskCardAttachment>();
     public DbSet<Publication> Publications => Set<Publication>();
+    public DbSet<MarketingCampaign> MarketingCampaigns => Set<MarketingCampaign>();
+    public DbSet<MarketingMediaFile> MarketingMediaFiles => Set<MarketingMediaFile>();
+    public DbSet<MarketingAsset> MarketingAssets => Set<MarketingAsset>();
+    public DbSet<MarketingPost> MarketingPosts => Set<MarketingPost>();
+    public DbSet<MarketingPostAsset> MarketingPostAssets => Set<MarketingPostAsset>();
+    public DbSet<MarketingPublication> MarketingPublications => Set<MarketingPublication>();
+    public DbSet<MarketingPublicationView> MarketingPublicationViews => Set<MarketingPublicationView>();
+    public DbSet<MarketingPublicationStats> MarketingPublicationStats => Set<MarketingPublicationStats>();
+    public DbSet<MarketingPostEvent> MarketingPostEvents => Set<MarketingPostEvent>();
     public DbSet<PublicationTarget> PublicationTargets => Set<PublicationTarget>();
     public DbSet<PublicationMedia> PublicationMedias => Set<PublicationMedia>();
     public DbSet<Pipeline> Pipelines => Set<Pipeline>();
@@ -563,6 +572,93 @@ public class CubotRedManagerDbContext : DbContext, IApplicationDbContext, IDataP
         modelBuilder.Entity<UserClientLink>()
             .HasIndex(x => new { x.TenantUserId, x.ClientId }).IsUnique();
 
+
+        // ===== Estudio de contenido (ADR 0005) =====
+        modelBuilder.Entity<MarketingCampaign>(b =>
+        {
+            b.ToTable("marketing_campaigns");
+            b.Property(x => x.Nombre).HasMaxLength(150);
+            b.Property(x => x.Objetivo).HasMaxLength(1000);
+            b.Property(x => x.Color).HasMaxLength(9);
+            b.HasIndex(x => new { x.TenantId, x.ClientId });
+        });
+        modelBuilder.Entity<MarketingMediaFile>(b =>
+        {
+            b.ToTable("marketing_media_files");
+            b.Property(x => x.FileName).HasMaxLength(255);
+            b.Property(x => x.ContentType).HasMaxLength(120);
+            b.HasIndex(x => x.PublicToken).IsUnique();
+        });
+        modelBuilder.Entity<MarketingAsset>(b =>
+        {
+            b.ToTable("marketing_assets");
+            b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            b.Property(x => x.FileName).HasMaxLength(255);
+            b.Property(x => x.MimeType).HasMaxLength(120);
+            b.Property(x => x.Descripcion).HasMaxLength(500);
+            b.Property(x => x.Etiquetas).HasMaxLength(300);
+            b.Property(x => x.CreatedByName).HasMaxLength(150);
+            b.HasIndex(x => new { x.TenantId, x.ClientId });
+        });
+        modelBuilder.Entity<MarketingPost>(b =>
+        {
+            b.ToTable("marketing_posts");
+            b.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            b.Property(x => x.Titulo).HasMaxLength(200);
+            b.Property(x => x.Texto).HasMaxLength(4000);
+            b.Property(x => x.Hashtags).HasMaxLength(500);
+            b.Property(x => x.Enlace).HasMaxLength(500);
+            b.Property(x => x.ResponsableNombre).HasMaxLength(150);
+            b.Property(x => x.ColorFondo).HasMaxLength(9);
+            b.Property(x => x.CreatedByName).HasMaxLength(150);
+            b.Property(x => x.Version).IsConcurrencyToken();
+            b.HasIndex(x => new { x.TenantId, x.ClientId, x.Status });
+        });
+        modelBuilder.Entity<MarketingPostAsset>(b =>
+        {
+            b.ToTable("marketing_post_assets");
+            b.HasIndex(x => new { x.TenantId, x.PostId });
+            b.HasIndex(x => x.AssetId);
+        });
+        modelBuilder.Entity<MarketingPublication>(b =>
+        {
+            b.ToTable("marketing_publications");
+            b.Property(x => x.Channel).HasConversion<string>().HasMaxLength(20);
+            b.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            b.Property(x => x.Formato).HasConversion<string>().HasMaxLength(20);
+            b.Property(x => x.TextoCanal).HasMaxLength(4000);
+            b.Property(x => x.Permalink).HasMaxLength(500);
+            b.Property(x => x.OpcionesCanal).HasMaxLength(2000);
+            b.Property(x => x.ExternalIds).HasMaxLength(1000);
+            b.Property(x => x.Error).HasMaxLength(1000);
+            b.Property(x => x.CreatedByName).HasMaxLength(150);
+            b.Property(x => x.Version).IsConcurrencyToken();
+            b.HasIndex(x => new { x.Status, x.ScheduledAtUtc });
+            b.HasIndex(x => new { x.TenantId, x.PostId });
+        });
+        modelBuilder.Entity<MarketingPublicationView>(b =>
+        {
+            b.ToTable("marketing_publication_views");
+            b.Property(x => x.ExternalMessageId).HasMaxLength(200);
+            b.Property(x => x.ViewerJid).HasMaxLength(200);
+            b.Property(x => x.ViewerPhone).HasMaxLength(30);
+            b.HasIndex(x => new { x.PublicationId, x.ViewerJid }).IsUnique();
+        });
+        modelBuilder.Entity<MarketingPublicationStats>(b =>
+        {
+            b.ToTable("marketing_publication_stats");
+            b.Property(x => x.Error).HasMaxLength(1000);
+            b.HasIndex(x => x.PublicationId).IsUnique();
+        });
+        modelBuilder.Entity<MarketingPostEvent>(b =>
+        {
+            b.ToTable("marketing_post_events");
+            b.Property(x => x.Tipo).HasMaxLength(40);
+            b.Property(x => x.Detalle).HasMaxLength(1000);
+            b.Property(x => x.ActorNombre).HasMaxLength(150);
+            b.HasIndex(x => new { x.TenantId, x.PostId });
+        });
+
         // Filtro global por tenant en toda entidad ITenantScoped.
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
@@ -580,14 +676,22 @@ public class CubotRedManagerDbContext : DbContext, IApplicationDbContext, IDataP
         var tenantIdProp = Expression.Property(parameter, nameof(ITenantScoped.TenantId));
         var currentTenant = Expression.Property(
             Expression.Constant(this), nameof(CurrentTenantIdForFilter));
-        var body = Expression.Equal(
+        Expression body = Expression.Equal(
             Expression.Convert(tenantIdProp, typeof(Guid?)), currentTenant);
+        // Borrado logico (ADR 0005): las filas con DeletedAt no se ven en consultas normales.
+        if (typeof(ISoftDeletable).IsAssignableFrom(clrType))
+        {
+            var deletedAt = Expression.Property(parameter, nameof(ISoftDeletable.DeletedAt));
+            body = Expression.AndAlso(body, Expression.Equal(deletedAt, Expression.Constant(null, typeof(DateTimeOffset?))));
+        }
         var lambda = Expression.Lambda(body, parameter);
         modelBuilder.Entity(clrType).HasQueryFilter(lambda);
     }
 
     /// <summary>Expuesto para el filtro de consulta; se evalua por peticion.</summary>
     public Guid? CurrentTenantIdForFilter => _tenantProvider.CurrentTenantId;
+
+    public void ClearTracking() => ChangeTracker.Clear();
 
     public override int SaveChanges()
     {
@@ -616,6 +720,8 @@ public class CubotRedManagerDbContext : DbContext, IApplicationDbContext, IDataP
             else if (entry.State == EntityState.Modified)
             {
                 entry.Entity.UpdatedAt = now;
+                // Concurrencia optimista: la version leida va en el WHERE y se guarda la siguiente.
+                if (entry.Entity is IVersioned) { entry.Property(nameof(IVersioned.Version)).CurrentValue = ((IVersioned)entry.Entity).Version + 1; }
             }
         }
     }
