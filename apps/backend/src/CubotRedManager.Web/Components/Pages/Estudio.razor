@@ -164,7 +164,8 @@ else
                                 <td><button class="es-link" @onclick="@(() => AbrirPieza(p.PostId))">@p.PostTitulo</button></td>
                                 <td>@MarketingRules.Etiqueta(p.Channel)<div class="es-sub">@p.CuentaNombre</div></td>
                                 <td>
-                                    <span class="es-state es-state-@p.Status.ToString().ToLowerInvariant()">@MarketingRules.Etiqueta(p.Status)</span>
+                                    <span class="es-state es-state-@p.Status.ToString().ToLowerInvariant()">@EtiquetaPub(p)</span>
+                                    @if (EnCamino(p)) { <div class="es-sub">Puede tardar 5 minutos o mas. No hace falta publicarlo otra vez.</div> }
                                     @if (p.Error is not null) { <div class="es-bad es-sub">@p.Error</div> }
                                 </td>
                                 <td>
@@ -383,7 +384,9 @@ else
                                         <input type="datetime-local" class="form-control" aria-label="Fecha y hora" @bind="_pubFecha" />
                                         <div class="es-hint">Hora de @_zona.Id</div>
                                     }
-                                    <button class="btn btn-sm btn-primary w-100 mt-2" @onclick="ProgramarAsync" disabled="@(_guardando || _pubLinea is null)">@(_pubProgramar ? "Programar estado" : "Publicar estado ahora")</button>
+                                    var enviando = _detalle.Publicaciones.Any(x => x.Channel == MarketingChannel.WhatsAppEstado && x.WhatsAppLineId == _pubLinea && EnCamino(x));
+                                    <button class="btn btn-sm btn-primary w-100 mt-2" @onclick="ProgramarAsync" disabled="@(_guardando || _pubLinea is null || (enviando && !_pubProgramar))">@(_pubProgramar ? "Programar estado" : enviando ? "Enviando..." : "Publicar estado ahora")</button>
+                                    @if (enviando) { <div class="es-sub"><b>Ya se esta enviando por esta linea.</b> Puede tardar 5 minutos o mas.</div> }
                                     <div class="es-sub">Lo veran los contactos de la linea. @(_pieza.Medios.Count > 1 ? $"Salen {_pieza.Medios.Count} estados, uno por medio." : "")</div>
                                 }
                                 else
@@ -406,7 +409,7 @@ else
                             @foreach (var p in _detalle.Publicaciones)
                             {
                                 <div class="es-pub">
-                                    <b>@MarketingRules.Etiqueta(p.Channel)</b> - @MarketingRules.Etiqueta(p.Status) - @Local(p.ScheduledAtUtc).ToString("dd MMM HH:mm")
+                                    <b>@MarketingRules.Etiqueta(p.Channel)</b> - @EtiquetaPub(p) - @Local(p.ScheduledAtUtc).ToString("dd MMM HH:mm")
                                     @if (p.Error is not null) { <div class="es-bad">@p.Error</div> }
                                     <div class="es-pub-actions">
                                         @if (p.Channel == MarketingChannel.WhatsAppEstado && p.PartesPublicadas > 0)
@@ -770,6 +773,10 @@ else
         _tab = "publicaciones";
         _publicaciones = await Svc.ListarPublicacionesAsync(_clientId);
     }
+
+    private static bool EnCamino(MarketingPublicationDto p) => MarketingRules.EnCamino(p.Status, p.ScheduledAtUtc, DateTimeOffset.UtcNow);
+
+    private static string EtiquetaPub(MarketingPublicationDto p) => EnCamino(p) ? "Enviando" : MarketingRules.Etiqueta(p.Status);
 
     private async Task ProgramarAsync()
     {

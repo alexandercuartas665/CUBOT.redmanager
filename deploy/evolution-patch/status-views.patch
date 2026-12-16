@@ -33,3 +33,30 @@ diff --git a/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts b
      this.phoneNumber = number;
  
      return this.client;
+@@ -2241,6 +2266,10 @@ export class BaileysStartupService extends ChannelStartupService {
+ 
+       let firstMessage: WAMessage;
+ 
++      // CUBOT (ADR 0005): el primer lote descarga, cifra y sube el medio; los demas reutilizan esa subida. Sin esto se
++      // repetia una vez por cada lote de 10 contactos.
++      const mediaCache = new Map<string, Uint8Array>();
++
+       const firstBatch = batches.shift();
+ 
+       if (firstBatch) {
+@@ -2251,6 +2280,7 @@ export class BaileysStartupService extends ChannelStartupService {
+             backgroundColor: message['status'].option.backgroundColor,
+             font: message['status'].option.font,
+             statusJidList: firstBatch,
++            mediaCache,
+           } as unknown as MiscMessageGenerationOptions,
+         );
+ 
+@@ -2269,6 +2299,7 @@ export class BaileysStartupService extends ChannelStartupService {
+               font: message['status'].option.font,
+               statusJidList: batch,
+               messageId: msgId,
++              mediaCache,
+             } as unknown as MiscMessageGenerationOptions,
+           );
+ 

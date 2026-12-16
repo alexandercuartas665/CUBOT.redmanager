@@ -60,6 +60,8 @@ producto pidio traerlo a CUBOT.
 - `MarketingPublishWorker` barre la cola cada minuto, por tenant. Cada parte publicada se guarda al salir:
   un reintento sigue donde quedo. Una publicacion colgada 45 min pasa a Fallida y no se reintenta sola,
   porque pudo haber salido.
+- La misma pieza no se publica dos veces por el mismo canal y linea a menos de 45 min de otra que siga en cola
+  o enviandose (tambien al reintentar). Otra linea, otro dia o repetirla ya publicada si se permite.
 - Solo lineas Evolution. El medio viaja por URL publica https (`/mk/`).
 - Audiencia: si la linea permite importar contactos (`AllowContactImport`) se arma la lista con ellos; si
   no, se pide a Evolution `allContacts` y CUBOT no lee la agenda.

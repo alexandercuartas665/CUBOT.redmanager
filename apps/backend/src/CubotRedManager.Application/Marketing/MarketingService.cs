@@ -478,6 +478,9 @@ public sealed class MarketingService : IMarketingService
             if (cuando < ahora.AddMinutes(-1)) { return MarketingResult.Mal("Esa fecha y hora ya pasaron. Elige una futura o publica ahora."); }
         }
 
+        var repetida = await AvisoRepetidaAsync(p.Id, req.Channel, lineId, null, cuando, zona, ct);
+        if (repetida is not null) { return MarketingResult.Mal(repetida); }
+
         var actor = await NombreActualAsync(ct);
         var pub = new MarketingPublication
         {
@@ -491,6 +494,7 @@ public sealed class MarketingService : IMarketingService
         };
         _db.MarketingPublications.Add(pub);
         p.Status = MarketingPostStatus.Programado;
+        p.UpdatedAt = ahora; // sube la version aunque ya este en Programado: dos pestanas a la vez no crean dos envios
         AddEvento(tenantId, p.Id, "programada",
             $"{MarketingRules.Etiqueta(req.Channel)} para {TimeZoneInfo.ConvertTime(cuando, zona):yyyy-MM-dd HH:mm}.", actor);
         var r = await GuardarConConcurrenciaAsync(p.Id, ct);
@@ -523,8 +527,12 @@ public sealed class MarketingService : IMarketingService
         var (pub, p) = await PublicacionAsync(publicationId, ct);
         if (pub is null || p is null) { return MarketingResult.Mal("La publicacion no existe."); }
         if (pub.Status != MarketingPublicationStatus.Fallida) { return MarketingResult.Mal("Solo se reintenta una publicacion fallida."); }
+        var ahora = _clock.GetUtcNow();
+        var repetida = await AvisoRepetidaAsync(p.Id, pub.Channel, pub.WhatsAppLineId, pub.Id, ahora, await ZonaAsync(p.ClientId, ct), ct);
+        if (repetida is not null) { return MarketingResult.Mal(repetida); }
+        p.UpdatedAt = ahora;
         pub.Status = MarketingPublicationStatus.Programada;
-        pub.ScheduledAtUtc = _clock.GetUtcNow();
+        pub.ScheduledAtUtc = ahora;
         pub.Error = null;
         AddEvento(tenantId, p.Id, "reintento", $"{MarketingRules.Etiqueta(pub.Channel)}: reintento desde la parte {pub.PartesPublicadas + 1}.",
             await NombreActualAsync(ct));
@@ -635,6 +643,22 @@ public sealed class MarketingService : IMarketingService
             Detalle = Clip(detalle, 1000),
             ActorNombre = Clip(actor, 150)
         });
+
+    /// <summary>Mensaje si la misma pieza ya sale por ese canal y linea cerca de esa hora; null si se puede publicar.</summary>
+    private async Task<string?> AvisoRepetidaAsync(Guid postId, MarketingChannel canal, Guid? lineId, Guid? excepto, DateTimeOffset cuando,
+        TimeZoneInfo zona, CancellationToken ct)
+    {
+        var ahora = _clock.GetUtcNow();
+        var activas = await _db.MarketingPublications.AsNoTracking()
+            .Where(x => x.PostId == postId && x.Channel == canal && x.WhatsAppLineId == lineId && x.Id != excepto
+                && (x.Status == MarketingPublicationStatus.Programada || x.Status == MarketingPublicationStatus.Publicando))
+            .Select(x => new { x.Status, x.ScheduledAtUtc }).ToListAsync(ct);
+        var otra = activas.FirstOrDefault(x => MarketingRules.Repite(x.Status, x.ScheduledAtUtc, cuando, ahora));
+        if (otra is null) { return null; }
+        return MarketingRules.EnCamino(otra.Status, otra.ScheduledAtUtc, ahora)
+            ? "Esta pieza ya se esta enviando por esa linea. Puede tardar 5 minutos o mas: espera a que diga Publicada."
+            : $"Esta pieza ya sale por esa linea el {TimeZoneInfo.ConvertTime(otra.ScheduledAtUtc, zona):yyyy-MM-dd HH:mm}. Cancela esa publicacion o elige otra hora.";
+    }
 
     private async Task<MarketingResult> GuardarConConcurrenciaAsync(Guid id, CancellationToken ct)
     {

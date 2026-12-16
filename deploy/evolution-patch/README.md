@@ -12,6 +12,10 @@ El Estudio publica estados con cualquier Evolution 2.3.7. Para CONTAR quien los 
    estados antes de sus propios eventos. Asi no hay que encender `readStatus`, que traeria a Evolution los
    estados de todos los contactos.
 
+El parche tambien corrige la difusion de videos e imagenes. Evolution manda el estado en lotes de 10 contactos y
+la 2.3.7 oficial descargaba y subia el medio en CADA lote: un video de 3 MB a mas de 4.300 contactos fueron 437 descargas
+(1,3 GB). Ahora el primer lote lo sube y los demas reutilizan esa subida (`mediaCache` de Baileys).
+
 ## Contenido
 
 - `status-views.patch`: cambio sobre el tag 2.3.7 de EvolutionAPI/evolution-api (un solo archivo).

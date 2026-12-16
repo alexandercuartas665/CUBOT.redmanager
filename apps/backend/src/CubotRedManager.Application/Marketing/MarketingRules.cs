@@ -47,6 +47,21 @@ public static class MarketingRules
     public static bool Programable(MarketingPostStatus s)
         => s is MarketingPostStatus.Listo or MarketingPostStatus.Programado or MarketingPostStatus.Publicado;
 
+    /// <summary>
+    /// Margen para no repetir la misma pieza por el mismo canal y linea: cubre lo maximo que un envio puede seguir en
+    /// Publicando (difundir un estado a miles de contactos tarda minutos).
+    /// </summary>
+    public static readonly TimeSpan MargenRepeticion = MarketingPublishService.StaleAfter;
+
+    /// <summary>La publicacion esta saliendo, o sale en cuanto pase la cola.</summary>
+    public static bool EnCamino(MarketingPublicationStatus s, DateTimeOffset programada, DateTimeOffset ahora)
+        => s == MarketingPublicationStatus.Publicando || (s == MarketingPublicationStatus.Programada && programada <= ahora);
+
+    /// <summary>Publicar a la hora <paramref name="cuando"/> repetiria esta otra publicacion de la misma pieza y linea.</summary>
+    public static bool Repite(MarketingPublicationStatus s, DateTimeOffset programada, DateTimeOffset cuando, DateTimeOffset ahora)
+        => s is MarketingPublicationStatus.Programada or MarketingPublicationStatus.Publicando
+            && ((EnCamino(s, programada, ahora) ? ahora : programada) - cuando).Duration() < MargenRepeticion;
+
     public static string Etiqueta(MarketingPostStatus s) => s switch
     {
         MarketingPostStatus.Idea => "Idea",

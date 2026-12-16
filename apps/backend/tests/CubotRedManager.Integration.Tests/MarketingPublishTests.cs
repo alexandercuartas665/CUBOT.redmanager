@@ -198,6 +198,61 @@ public class MarketingPublishTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MientrasSeEnvia_NoSePublicaOtraVez()
+    {
+        var pieza = await PiezaAsync();
+        var otraLinea = new WhatsAppLine { TenantId = _agencia, InstanceName = "Segunda", Status = WhatsAppLineStatus.Connected };
+        await using (var db = Db()) { db.WhatsAppLines.Add(otraLinea); await db.SaveChangesAsync(); }
+        async Task<MarketingResult> Publicar(Guid linea, DateTime? cuando = null)
+        {
+            await using var db = Db();
+            return await Estudio(db).ProgramarAsync(new(pieza, MarketingChannel.WhatsAppEstado, linea, cuando));
+        }
+
+        var pub = await ProgramarAsync(pieza);
+        var enCola = await Publicar(_linea.Id);
+        enCola.Ok.Should().BeFalse();
+        enCola.Error.Should().Contain("ya se esta enviando");
+
+        MarketingResult? durante = null;
+        _canal.AlEnviar = async () => durante ??= await Publicar(_linea.Id);
+        await CorrerColaAsync();
+        durante!.Ok.Should().BeFalse();
+        _canal.Enviados.Should().Equal("uno.png", "dos.png");
+
+        // Terminado el envio se puede repetir a proposito; otra linea u otro dia nunca estuvieron bloqueados.
+        (await Publicar(_linea.Id)).Ok.Should().BeTrue();
+        (await Publicar(otraLinea.Id)).Ok.Should().BeTrue();
+        var manana = DateTime.UtcNow.AddDays(1);
+        (await Publicar(_linea.Id, manana)).Ok.Should().BeTrue();
+        (await Publicar(_linea.Id, manana.AddMinutes(5))).Error.Should().Contain("ya sale por esa linea");
+
+        // Reintentar una fallida tampoco duplica lo que ya va en camino.
+        await using (var db = Db())
+        {
+            (await db.MarketingPublications.SingleAsync(x => x.Id == pub)).Status = MarketingPublicationStatus.Fallida;
+            await db.SaveChangesAsync();
+        }
+        await using (var db = Db()) { (await Estudio(db).ReintentarPublicacionAsync(pub)).Error.Should().Contain("ya se esta enviando"); }
+    }
+
+    [Fact]
+    public async Task DosPestanasALaVez_SoloUnaPublica()
+    {
+        var pieza = await PiezaAsync();
+        for (var i = 0; i < 5; i++)
+        {
+            await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
+            {
+                await using var db = Db();
+                return await Estudio(db).ProgramarAsync(new(pieza, MarketingChannel.WhatsAppEstado, _linea.Id, null));
+            }));
+            (await DetalleAsync(pieza)).Publicaciones.Count(x => x.Status == MarketingPublicationStatus.Programada).Should().Be(1);
+            await CorrerColaAsync(); // deja la pieza en Publicado para la vuelta siguiente
+        }
+    }
+
+    [Fact]
     public async Task OperadorSinElClienteAsignado_NoProgramaNiVe()
     {
         var pieza = await PiezaAsync();
