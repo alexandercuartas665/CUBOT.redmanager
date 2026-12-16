@@ -58,7 +58,7 @@ producto pidio traerlo a CUBOT.
 ## Estados de WhatsApp y vistas (ola 2, parte 1)
 
 - `MarketingPublishWorker` barre la cola cada minuto, por tenant. Cada parte publicada se guarda al salir:
-  un reintento sigue donde quedo. Una publicacion colgada 15 min pasa a Fallida y no se reintenta sola,
+  un reintento sigue donde quedo. Una publicacion colgada 45 min pasa a Fallida y no se reintenta sola,
   porque pudo haber salido.
 - Solo lineas Evolution. El medio viaja por URL publica https (`/mk/`).
 - Audiencia: si la linea permite importar contactos (`AllowContactImport`) se arma la lista con ellos; si

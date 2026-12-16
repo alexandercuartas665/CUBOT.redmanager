@@ -9,7 +9,7 @@ RUN git clone --depth 1 --branch 2.3.7 https://github.com/EvolutionAPI/evolution
  && git apply /tmp/status-views.patch \
  && cp -r src tsconfig.json /evolution/
 WORKDIR /evolution
-RUN rm -rf dist && npm run build && grep -rq "statusView" dist
+RUN rm -rf dist && npm run build && grep -q "Vista de estado" dist/main.js
 
 FROM evoapicloud/evolution-api:v2.3.7
 COPY --from=build /evolution/dist /evolution/dist

@@ -14,7 +14,7 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
 
     // Un estado se difunde a todos los contactos antes de responder: con agendas grandes pasa de 20 s.
     // El HttpClient se registra con un tope mayor (ver DependencyInjection).
-    private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan StatusTimeout = TimeSpan.FromMinutes(10);
     private readonly HttpClient _http;
 
     public EvolutionApiClient(HttpClient http)

@@ -114,9 +114,9 @@ public static class DependencyInjection
         services.AddScoped<CubotRedManager.Application.Admin.IAiServerConfigService, CubotRedManager.Application.Admin.AiServerConfigService>();
 
         // Evolution (WhatsApp): cliente HTTP + config maestra.
-        // Timeout mayor que el de cada llamada (20 s; estados 120 s) para que el default de 100 s no las corte.
+        // Timeout mayor que el de cada llamada (20 s; estados 10 min) para que el default de 100 s no las corte.
         services.AddHttpClient<CubotRedManager.Application.Admin.IEvolutionApiClient, CubotRedManager.Infrastructure.Evolution.EvolutionApiClient>(
-            c => c.Timeout = TimeSpan.FromSeconds(150));
+            c => c.Timeout = TimeSpan.FromMinutes(11));
         services.AddScoped<CubotRedManager.Application.Admin.IEvolutionMasterConfigService, CubotRedManager.Application.Admin.EvolutionMasterConfigService>();
 
         // YCloud (BSP oficial de WhatsApp): cliente HTTP + servicio HSM. Timeout 25s.

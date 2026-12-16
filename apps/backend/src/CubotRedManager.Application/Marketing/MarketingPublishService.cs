@@ -17,8 +17,8 @@ namespace CubotRedManager.Application.Marketing;
 /// </summary>
 public sealed class MarketingPublishService : IMarketingPublishService
 {
-    /// <summary>Mayor que el peor caso entre dos guardados (un estado puede tardar 120 s mas la preparacion).</summary>
-    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(15);
+    /// <summary>Mayor que el peor caso entre dos guardados (un estado puede tardar 10 min mas la preparacion).</summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(45);
     private const int BatchCap = 10;
 
     private readonly IApplicationDbContext _db;
