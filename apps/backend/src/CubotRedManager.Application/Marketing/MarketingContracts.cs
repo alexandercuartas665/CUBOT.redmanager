@@ -58,6 +58,16 @@ public sealed record MarketingPostDetailDto(
 
 public sealed record MarketingUserOptionDto(Guid Id, string Nombre);
 
+/// <summary>Linea de WhatsApp (Evolution) que puede publicar estados.</summary>
+public sealed record MarketingLineOptionDto(Guid Id, string Nombre, string? Numero, bool Conectada);
+
+/// <summary>Persona que vio un estado. Telefono y nombre son null cuando WhatsApp solo da un id privado (@lid).</summary>
+public sealed record MarketingViewerDto(string? Telefono, string? Nombre, DateTimeOffset VistoAtUtc);
+
+/// <summary>Programar una pieza en un canal. <see cref="FechaHoraLocal"/> va en la zona del Cliente; null = ya.</summary>
+public sealed record ProgramarPublicacionRequest(
+    Guid PostId, MarketingChannel Channel, Guid? WhatsAppLineId, DateTime? FechaHoraLocal, string? TextoCanal = null);
+
 public sealed record GuardarCampanaRequest(
     Guid? Id, Guid ClientId, string Nombre, string? Objetivo, string? Color, DateOnly? FechaInicio, DateOnly? FechaFin);
 
@@ -97,6 +107,16 @@ public interface IMarketingService
     Task<MarketingResult> MarcarPublicadaAsync(Guid id, string? nota, CancellationToken ct = default);
     Task<MarketingResult> EliminarPiezaAsync(Guid id, CancellationToken ct = default);
 
+    // ---- Publicaciones ----
+    Task<IReadOnlyList<MarketingPublicationDto>> ListarPublicacionesAsync(Guid clientId, CancellationToken ct = default);
+    Task<MarketingResult> ProgramarAsync(ProgramarPublicacionRequest req, CancellationToken ct = default);
+    Task<MarketingResult> CancelarPublicacionAsync(Guid publicationId, CancellationToken ct = default);
+    /// <summary>Vuelve a la cola una publicacion fallida; continua desde la parte que falto.</summary>
+    Task<MarketingResult> ReintentarPublicacionAsync(Guid publicationId, CancellationToken ct = default);
+    /// <summary>Quienes vieron un estado, los mas recientes primero.</summary>
+    Task<IReadOnlyList<MarketingViewerDto>> ListarVistasAsync(Guid publicationId, CancellationToken ct = default);
+    Task<IReadOnlyList<MarketingLineOptionDto>> LineasEstadoAsync(CancellationToken ct = default);
+
     // ---- Opciones ----
     Task<IReadOnlyList<MarketingUserOptionDto>> UsuariosAsync(CancellationToken ct = default);
     /// <summary>Zona horaria del Cliente (o de la agencia, o America/Bogota).</summary>
@@ -104,7 +124,35 @@ public interface IMarketingService
 }
 
 /// <summary>Un medio de la pieza tal como lo necesita un canal para publicarlo.</summary>
-public sealed record MarketingPublishItem(MarketingAssetKind Kind, Guid FileId, string FileName, string? MimeType, long SizeBytes);
+public sealed record MarketingPublishItem(MarketingAssetKind Kind, Guid FileId, string FileName, string? MimeType, long SizeBytes,
+    Guid PublicToken = default);
+
+/// <summary>
+/// Lo que un canal necesita para publicar. <see cref="AlPublicarParte"/>(partes publicadas en total, id externo) se
+/// llama apenas sale cada parte, para que un reintento no la repita.
+/// </summary>
+public sealed record MarketingPublishRequest(
+    MarketingChannel Channel, Guid? WhatsAppLineId, string Texto, string? ColorFondo, IReadOnlyList<MarketingPublishItem> Medios,
+    int PartesYaPublicadas, Func<int, string?, Task> AlPublicarParte);
+
+public sealed record MarketingPublishResult(bool Ok, int PartesPublicadas, string? Error);
+
+/// <summary>Publicador de UN canal. Facebook, Instagram y TikTok se agregan como nuevas implementaciones.</summary>
+public interface IMarketingChannelPublisher
+{
+    MarketingChannel Channel { get; }
+    Task<MarketingPublishResult> PublishAsync(MarketingPublishRequest request, CancellationToken ct = default);
+}
+
+/// <summary>Cola de publicacion: la procesa el worker cada minuto.</summary>
+public interface IMarketingPublishService
+{
+    /// <summary>Barrido de plataforma (sin tenant): tenants con publicaciones vencidas o colgadas. Solo ids.</summary>
+    Task<IReadOnlyList<Guid>> FindTenantsWithDueAsync(CancellationToken ct = default);
+
+    /// <summary>Publica lo vencido del tenant activo. Devuelve cuantas publicaciones proceso.</summary>
+    Task<int> PublishDueForTenantAsync(CancellationToken ct = default);
+}
 
 /// <summary>Rutas de los medios: privada (con sesion) y publica (para que los canales descarguen).</summary>
 public static class MarketingMedia

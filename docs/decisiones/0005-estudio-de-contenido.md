@@ -55,6 +55,19 @@ producto pidio traerlo a CUBOT.
 - `/mk/{token}{ext}`: binario publico para que los canales lo descarguen. `token` es aleatorio
   (`MarketingMediaFile.PublicToken`), distinto del Id, y no revela tenant ni cliente.
 
+## Estados de WhatsApp y vistas (ola 2, parte 1)
+
+- `MarketingPublishWorker` barre la cola cada minuto, por tenant. Cada parte publicada se guarda al salir:
+  un reintento sigue donde quedo. Una publicacion colgada 15 min pasa a Fallida y no se reintenta sola,
+  porque pudo haber salido.
+- Solo lineas Evolution. El medio viaja por URL publica https (`/mk/`).
+- Audiencia: si la linea permite importar contactos (`AllowContactImport`) se arma la lista con ellos; si
+  no, se pide a Evolution `allContacts` y CUBOT no lee la agenda.
+- Vistas: llegan por el webhook `messages.update`, una por persona y publicacion. Requieren confirmaciones
+  de lectura activas en el telefono de la linea Y la imagen de `deploy/evolution-patch`, porque Evolution
+  2.3.7 de serie descarta ese aviso.
+- Pendiente de la ola 2: vista calendario, migrar las publicaciones viejas y retirar `/calendario`.
+
 ## Consecuencias
 
 - Un solo lugar para publicar; el modelo viejo queda solo hasta migrar.

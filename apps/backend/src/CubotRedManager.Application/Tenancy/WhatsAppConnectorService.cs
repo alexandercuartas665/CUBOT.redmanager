@@ -564,6 +564,56 @@ public sealed class WhatsAppConnectorService : IWhatsAppConnectorService
         return new LineContactsResult(true, list, null);
     }
 
+    public async Task<LineStatusSession> PrepareStatusAsync(Guid lineId, CancellationToken cancellationToken = default)
+    {
+        var (line, server, error) = await ResolveStatusLineAsync(lineId, cancellationToken);
+        if (error is not null) { return new LineStatusSession(false, error); }
+        var (baseUrl, apiKey) = server!.Value;
+        var inst = EvoInstance(line!);
+
+        // Webhook con MESSAGES_UPDATE para contar vistas. Si falla, el estado se publica igual.
+        var (webhookBase, webhookToken) = await EffectiveWebhookBaseAsync(cancellationToken);
+        if (webhookBase is not null && webhookToken is not null)
+        {
+            await _client.SetWebhookAsync(baseUrl, apiKey, inst, $"{webhookBase}/{line!.TenantId:D}", webhookToken, cancellationToken);
+        }
+
+        // La agenda solo se lee si el dueno de la linea lo permitio; si no, Evolution difunde a sus contactos.
+        IReadOnlyList<string>? audience = null;
+        if (line!.AllowContactImport)
+        {
+            var contacts = await _client.FetchContactsAsync(baseUrl, apiKey, inst, cancellationToken);
+            if (contacts.Ok && contacts.Contacts.Count > 0)
+            {
+                var owner = await _client.GetOwnerJidAsync(baseUrl, apiKey, inst, cancellationToken);
+                var list = WhatsAppJid.BuildStatusAudience(contacts.Contacts.Select(c => c.Jid), owner);
+                if (list.Count > 0) { audience = list; }
+            }
+        }
+        var publicBase = webhookBase is null ? null : webhookBase[..^"/webhooks/evolution".Length];
+        return new LineStatusSession(true, null, audience, publicBase);
+    }
+
+    public async Task<LineSendResult> SendStatusAsync(Guid lineId, string type, string content, string? caption, string? backgroundColor, IReadOnlyList<string>? audience, CancellationToken cancellationToken = default)
+    {
+        var (line, server, error) = await ResolveStatusLineAsync(lineId, cancellationToken);
+        if (error is not null) { return new LineSendResult(false, error); }
+        var res = await _client.SendStatusAsync(server!.Value.BaseUrl, server.Value.ApiKey, EvoInstance(line!), type, content, caption,
+            backgroundColor, audience, cancellationToken);
+        return new LineSendResult(res.Ok, res.Error, res.MessageId);
+    }
+
+    private async Task<(WhatsAppLine? Line, (string BaseUrl, string ApiKey)? Server, string? Error)> ResolveStatusLineAsync(Guid lineId, CancellationToken ct)
+    {
+        var line = await _db.WhatsAppLines.AsNoTracking().FirstOrDefaultAsync(l => l.Id == lineId, ct);
+        if (line is null) { return (null, null, "La linea de WhatsApp no existe."); }
+        if (line.Provider != WhatsAppProvider.Evolution) { return (line, null, "Los estados solo se publican desde lineas Evolution (telefono conectado por QR)."); }
+        if (line.Status != WhatsAppLineStatus.Connected) { return (line, null, $"La linea {line.InstanceName} no esta conectada. Conectala en Lineas WhatsApp y reintenta."); }
+        var server = await ResolveServerAsync(ct);
+        if (server is null) { return (line, null, "No hay servidor Evolution configurado."); }
+        return (line, (server.Value.baseUrl, server.Value.apiKey), null);
+    }
+
     public async Task<LineSendResult> SendReactionAsync(Guid lineId, string phone, string externalMessageId, string emoji, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(externalMessageId) || string.IsNullOrWhiteSpace(emoji))

@@ -11,6 +11,10 @@ namespace CubotRedManager.Infrastructure.Evolution;
 public sealed class EvolutionApiClient : IEvolutionApiClient
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
+
+    // Un estado se difunde a todos los contactos antes de responder: con agendas grandes pasa de 20 s.
+    // El HttpClient se registra con un tope mayor (ver DependencyInjection).
+    private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(120);
     private readonly HttpClient _http;
 
     public EvolutionApiClient(HttpClient http)
@@ -175,10 +179,57 @@ public sealed class EvolutionApiClient : IEvolutionApiClient
                 },
                 byEvents = false,
                 base64 = false,
-                events = new[] { "MESSAGES_UPSERT" }
+                // MESSAGES_UPDATE trae las vistas de los estados (ADR 0005); los demas acuses se ignoran.
+                events = new[] { "MESSAGES_UPSERT", "MESSAGES_UPDATE" }
             }
         };
         return await PostSendAsync(baseUrl, apiKey, $"/webhook/set/{Uri.EscapeDataString(instanceName)}", body, cancellationToken);
+    }
+
+    public async Task<EvolutionStatusResult> SendStatusAsync(string baseUrl, string apiKey, string instanceName, string type, string content, string? caption, string? backgroundColor, IReadOnlyList<string>? audience, CancellationToken cancellationToken = default)
+    {
+        var body = EvolutionStatusPayload.Build(type, content, caption, backgroundColor, audience);
+        try
+        {
+            using var resp = await SendAsync(HttpMethod.Post, baseUrl, $"/message/sendStatus/{Uri.EscapeDataString(instanceName)}",
+                apiKey, JsonContent.Create(body), cancellationToken, StatusTimeout);
+            var json = await resp.Content.ReadAsStringAsync(cancellationToken);
+            return resp.IsSuccessStatusCode
+                ? new EvolutionStatusResult(true, EvolutionStatusPayload.ReadMessageId(json), null)
+                : new EvolutionStatusResult(false, null, $"HTTP {(int)resp.StatusCode}: {Trim(json)}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new EvolutionStatusResult(false, null,
+                "Evolution no respondio a tiempo. El estado pudo haber salido: revisalo en el telefono antes de reintentar.");
+        }
+        catch (HttpRequestException ex)
+        {
+            return new EvolutionStatusResult(false, null, "No se pudo conectar con Evolution: " + ex.Message);
+        }
+    }
+
+    public async Task<string?> GetOwnerJidAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var resp = await SendAsync(HttpMethod.Get, baseUrl, $"/instance/fetchInstances?instanceName={Uri.EscapeDataString(instanceName)}",
+                apiKey, content: null, cancellationToken);
+            if (!resp.IsSuccessStatusCode) { return null; }
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cancellationToken));
+            var first = doc.RootElement;
+            if (first.ValueKind == JsonValueKind.Array)
+            {
+                if (first.GetArrayLength() == 0) { return null; }
+                first = first[0];
+            }
+            if (TryStr(first, "ownerJid") is { } owner) { return owner; }
+            return first.ValueKind == JsonValueKind.Object && first.TryGetProperty("instance", out var inst) ? TryStr(inst, "owner") : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return null;
+        }
     }
 
     public async Task<EvolutionGroupsResult> FetchGroupsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default)

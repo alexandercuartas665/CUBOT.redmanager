@@ -260,14 +260,10 @@ public sealed class MarketingService : IMarketingService
                             where pa.PostId == id && a.TenantId == pa.TenantId
                             orderby pa.Orden
                             select a).ToListAsync(ct);
-        var pubs = await _db.MarketingPublications.AsNoTracking().Where(x => x.PostId == id)
-            .OrderByDescending(x => x.ScheduledAtUtc).ToListAsync(ct);
         var eventos = await _db.MarketingPostEvents.AsNoTracking().Where(e => e.PostId == id)
             .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).Take(100)
             .Select(e => new MarketingEventDto(e.CreatedAt, e.Tipo, e.Detalle, e.ActorNombre)).ToListAsync(ct);
-        var pubDtos = pubs.Select(x => new MarketingPublicationDto(x.Id, x.PostId, p.Titulo, x.Channel, x.WhatsAppLineId, null,
-            x.ScheduledAtUtc, x.Status, x.Intentos, x.PublicadaAtUtc, x.Error, x.PartesPublicadas, x.TextoCanal, p.CampaignId, null,
-            0, x.SocialAccountId, x.Formato, x.Permalink)).ToList();
+        var pubDtos = await MapPublicacionesAsync(_db.MarketingPublications.AsNoTracking().Where(x => x.PostId == id), ct);
         return new MarketingPostDetailDto(p.Id, p.ClientId, p.Titulo, p.Texto, p.Hashtags, p.Enlace, p.Status, p.CampaignId,
             p.ResponsableUserId, p.ResponsableNombre, p.FechaObjetivo, p.ColorFondo, p.PublicadoAt, p.CreatedByName,
             p.CreatedAt, p.Version, medios.Select(a => Map(a, 0)).ToList(), pubDtos, eventos);
@@ -412,6 +408,164 @@ public sealed class MarketingService : IMarketingService
         p.DeletedAt = _clock.GetUtcNow();
         if (_tenant.TenantId is Guid tenantId) { AddEvento(tenantId, id, "eliminada", "Pieza eliminada.", await NombreActualAsync(ct)); }
         return await GuardarConConcurrenciaAsync(id, ct);
+    }
+
+    // ============================================ Publicaciones ============================================
+
+    public async Task<IReadOnlyList<MarketingPublicationDto>> ListarPublicacionesAsync(Guid clientId, CancellationToken ct = default)
+    {
+        if (!await PuedeAsync(clientId, ct)) { return Array.Empty<MarketingPublicationDto>(); }
+        // Las de piezas eliminadas no salen: el filtro global de piezas las excluye.
+        return await MapPublicacionesAsync(_db.MarketingPublications.AsNoTracking()
+            .Where(x => _db.MarketingPosts.Any(p => p.Id == x.PostId && p.ClientId == clientId)), ct);
+    }
+
+    private async Task<List<MarketingPublicationDto>> MapPublicacionesAsync(IQueryable<MarketingPublication> q, CancellationToken ct)
+    {
+        var pubs = await q.OrderByDescending(x => x.ScheduledAtUtc).ThenByDescending(x => x.Id).Take(500).ToListAsync(ct);
+        if (pubs.Count == 0) { return new List<MarketingPublicationDto>(); }
+        var postIds = pubs.Select(x => x.PostId).Distinct().ToList();
+        var posts = await _db.MarketingPosts.AsNoTracking().Where(p => postIds.Contains(p.Id))
+            .Select(p => new { p.Id, p.Titulo, p.CampaignId }).ToDictionaryAsync(p => p.Id, ct);
+        var campIds = posts.Values.Where(p => p.CampaignId != null).Select(p => p.CampaignId!.Value).Distinct().ToList();
+        var colores = await _db.MarketingCampaigns.AsNoTracking().Where(c => campIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Color, ct);
+        var lineIds = pubs.Where(x => x.WhatsAppLineId != null).Select(x => x.WhatsAppLineId!.Value).Distinct().ToList();
+        var lineas = await _db.WhatsAppLines.AsNoTracking().Where(l => lineIds.Contains(l.Id)).ToDictionaryAsync(l => l.Id, l => l.InstanceName, ct);
+        var pubIds = pubs.Select(x => x.Id).ToList();
+        var vistas = await _db.MarketingPublicationViews.AsNoTracking().Where(v => pubIds.Contains(v.PublicationId))
+            .GroupBy(v => v.PublicationId).Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N, ct);
+        return pubs.Select(x =>
+        {
+            var post = posts.GetValueOrDefault(x.PostId);
+            return new MarketingPublicationDto(x.Id, x.PostId, post?.Titulo ?? "(pieza eliminada)", x.Channel, x.WhatsAppLineId,
+                x.WhatsAppLineId is Guid l ? lineas.GetValueOrDefault(l) ?? "(linea eliminada)" : null,
+                x.ScheduledAtUtc, x.Status, x.Intentos, x.PublicadaAtUtc, x.Error, x.PartesPublicadas, x.TextoCanal, post?.CampaignId,
+                post?.CampaignId is Guid c ? colores.GetValueOrDefault(c) : null, vistas.GetValueOrDefault(x.Id),
+                x.SocialAccountId, x.Formato, x.Permalink);
+        }).ToList();
+    }
+
+    public async Task<MarketingResult> ProgramarAsync(ProgramarPublicacionRequest req, CancellationToken ct = default)
+    {
+        _db.ClearTracking();
+        if (_tenant.TenantId is not Guid tenantId) { return MarketingResult.Mal("No hay agencia activa."); }
+        var p = await _db.MarketingPosts.FirstOrDefaultAsync(x => x.Id == req.PostId, ct);
+        if (p is null || !await PuedeAsync(p.ClientId, ct)) { return MarketingResult.Mal("La pieza no existe."); }
+        if (!MarketingRules.Programable(p.Status))
+        {
+            return MarketingResult.Mal("Solo se programan piezas en Listo. Termina la pieza y muevela a Listo.");
+        }
+        if (req.Channel != MarketingChannel.WhatsAppEstado)
+        {
+            return MarketingResult.Mal($"{MarketingRules.Etiqueta(req.Channel)} aun no publica desde el Estudio: por ahora solo estados de WhatsApp.");
+        }
+        if (req.WhatsAppLineId is not Guid lineId) { return MarketingResult.Mal("Elige la linea de WhatsApp que publica el estado."); }
+        if ((await LineasEstadoAsync(ct)).All(l => l.Id != lineId)) { return MarketingResult.Mal("Esa linea no puede publicar estados: debe ser una linea Evolution."); }
+
+        var medios = await MarketingPublishService.MediosDeAsync(_db, p.Id, ct);
+        var textoCanal = Clip(req.TextoCanal, 4000);
+        var error = MarketingRules.ValidarParaCanal(req.Channel, MarketingRules.ComponerTexto(textoCanal ?? p.Texto, p.Hashtags, p.Enlace), medios);
+        if (error is not null) { return MarketingResult.Mal(error); }
+
+        var zona = await ZonaAsync(p.ClientId, ct);
+        var ahora = _clock.GetUtcNow();
+        var cuando = ahora;
+        if (req.FechaHoraLocal is DateTime local)
+        {
+            var l = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
+            if (zona.IsInvalidTime(l)) { return MarketingResult.Mal("Esa hora no existe en la zona del cliente (cambio de horario). Elige otra."); }
+            cuando = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(l, zona), TimeSpan.Zero);
+            if (cuando < ahora.AddMinutes(-1)) { return MarketingResult.Mal("Esa fecha y hora ya pasaron. Elige una futura o publica ahora."); }
+        }
+
+        var actor = await NombreActualAsync(ct);
+        var pub = new MarketingPublication
+        {
+            TenantId = tenantId,
+            PostId = p.Id,
+            Channel = req.Channel,
+            WhatsAppLineId = lineId,
+            ScheduledAtUtc = cuando,
+            TextoCanal = textoCanal,
+            CreatedByName = actor
+        };
+        _db.MarketingPublications.Add(pub);
+        p.Status = MarketingPostStatus.Programado;
+        AddEvento(tenantId, p.Id, "programada",
+            $"{MarketingRules.Etiqueta(req.Channel)} para {TimeZoneInfo.ConvertTime(cuando, zona):yyyy-MM-dd HH:mm}.", actor);
+        var r = await GuardarConConcurrenciaAsync(p.Id, ct);
+        return r.Ok ? MarketingResult.Bien(pub.Id) : r;
+    }
+
+    public async Task<MarketingResult> CancelarPublicacionAsync(Guid publicationId, CancellationToken ct = default)
+    {
+        _db.ClearTracking();
+        if (_tenant.TenantId is not Guid tenantId) { return MarketingResult.Mal("No hay agencia activa."); }
+        var (pub, p) = await PublicacionAsync(publicationId, ct);
+        if (pub is null || p is null) { return MarketingResult.Mal("La publicacion no existe."); }
+        if (pub.Status is not (MarketingPublicationStatus.Programada or MarketingPublicationStatus.Fallida or MarketingPublicationStatus.RequiereRevision))
+        {
+            return MarketingResult.Mal($"No se puede cancelar una publicacion {MarketingRules.Etiqueta(pub.Status).ToLowerInvariant()}.");
+        }
+        pub.Status = MarketingPublicationStatus.Cancelada;
+        // Si ya salio alguna parte, la pieza si se publico (aunque incompleta).
+        if (pub.PartesPublicadas > 0) { p.PublicadoAt ??= pub.UltimoIntentoAtUtc ?? _clock.GetUtcNow(); }
+        var otras = await _db.MarketingPublications.AsNoTracking().Where(x => x.PostId == p.Id && x.Id != pub.Id).Select(x => x.Status).ToListAsync(ct);
+        p.Status = MarketingRules.EstadoSegunPublicaciones(p.Status, otras.Append(pub.Status), p.PublicadoAt is not null);
+        AddEvento(tenantId, p.Id, "cancelada", $"{MarketingRules.Etiqueta(pub.Channel)}: publicacion cancelada.", await NombreActualAsync(ct));
+        return await GuardarConConcurrenciaAsync(p.Id, ct);
+    }
+
+    public async Task<MarketingResult> ReintentarPublicacionAsync(Guid publicationId, CancellationToken ct = default)
+    {
+        _db.ClearTracking();
+        if (_tenant.TenantId is not Guid tenantId) { return MarketingResult.Mal("No hay agencia activa."); }
+        var (pub, p) = await PublicacionAsync(publicationId, ct);
+        if (pub is null || p is null) { return MarketingResult.Mal("La publicacion no existe."); }
+        if (pub.Status != MarketingPublicationStatus.Fallida) { return MarketingResult.Mal("Solo se reintenta una publicacion fallida."); }
+        pub.Status = MarketingPublicationStatus.Programada;
+        pub.ScheduledAtUtc = _clock.GetUtcNow();
+        pub.Error = null;
+        AddEvento(tenantId, p.Id, "reintento", $"{MarketingRules.Etiqueta(pub.Channel)}: reintento desde la parte {pub.PartesPublicadas + 1}.",
+            await NombreActualAsync(ct));
+        return await GuardarConConcurrenciaAsync(p.Id, ct);
+    }
+
+    public async Task<IReadOnlyList<MarketingViewerDto>> ListarVistasAsync(Guid publicationId, CancellationToken ct = default)
+    {
+        var (pub, p) = await PublicacionAsync(publicationId, ct);
+        if (pub is null || p is null) { return Array.Empty<MarketingViewerDto>(); }
+        var vistas = await _db.MarketingPublicationViews.AsNoTracking().Where(v => v.PublicationId == publicationId)
+            .OrderByDescending(v => v.VistoAtUtc).Take(2000).ToListAsync(ct);
+        if (vistas.Count == 0) { return Array.Empty<MarketingViewerDto>(); }
+        // Nombre desde Contactos y, si no, desde la bandeja. Los chats @lid guardan los digitos del lid como telefono.
+        static string Digitos(string jid) => jid.Split('@')[0];
+        var digitos = vistas.Select(v => Digitos(v.ViewerJid)).Distinct().ToList();
+        var nombres = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var c in await _db.Contacts.AsNoTracking().Where(c => digitos.Contains(c.Phone)).Select(c => new { c.Phone, c.Name }).ToListAsync(ct))
+        {
+            if (!string.IsNullOrWhiteSpace(c.Name) && c.Name != c.Phone) { nombres.TryAdd(c.Phone, c.Name); }
+        }
+        foreach (var c in await _db.Conversations.AsNoTracking().Where(c => c.ContactName != null && digitos.Contains(c.ContactPhone))
+            .OrderByDescending(c => c.LastMessageAt).Select(c => new { c.ContactPhone, c.ContactName }).ToListAsync(ct))
+        {
+            if (!string.IsNullOrWhiteSpace(c.ContactName)) { nombres.TryAdd(c.ContactPhone, c.ContactName); }
+        }
+        return vistas.Select(v => new MarketingViewerDto(v.ViewerPhone, nombres.GetValueOrDefault(Digitos(v.ViewerJid)), v.VistoAtUtc)).ToList();
+    }
+
+    public async Task<IReadOnlyList<MarketingLineOptionDto>> LineasEstadoAsync(CancellationToken ct = default)
+        => await _db.WhatsAppLines.AsNoTracking().Where(l => l.Provider == WhatsAppProvider.Evolution)
+            .OrderByDescending(l => l.Status == WhatsAppLineStatus.Connected).ThenBy(l => l.InstanceName)
+            .Select(l => new MarketingLineOptionDto(l.Id, l.InstanceName, l.PhoneNumber, l.Status == WhatsAppLineStatus.Connected))
+            .ToListAsync(ct);
+
+    /// <summary>Publicacion y su pieza, solo si el usuario tiene acceso al Cliente.</summary>
+    private async Task<(MarketingPublication?, MarketingPost?)> PublicacionAsync(Guid publicationId, CancellationToken ct)
+    {
+        var pub = await _db.MarketingPublications.FirstOrDefaultAsync(x => x.Id == publicationId, ct);
+        var p = pub is null ? null : await _db.MarketingPosts.FirstOrDefaultAsync(x => x.Id == pub.PostId, ct);
+        return p is null || !await PuedeAsync(p.ClientId, ct) ? (null, null) : (pub, p);
     }
 
     // ============================================ Opciones ============================================

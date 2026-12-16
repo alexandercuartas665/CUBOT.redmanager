@@ -56,6 +56,14 @@ public interface IWhatsAppConnectorService
     /// pagina los mensajes van del mas antiguo al mas reciente. pageSize 1-500.</summary>
     Task<LineMessagesPage> FetchLineMessagesPageAsync(Guid lineId, string remoteJid, int page, int pageSize, CancellationToken cancellationToken = default);
 
+    /// <summary>Deja lista una linea Evolution conectada para publicar estados: suscribe el webhook a las vistas,
+    /// arma la audiencia y resuelve la URL publica de la que Evolution descarga los medios.</summary>
+    Task<LineStatusSession> PrepareStatusAsync(Guid lineId, CancellationToken cancellationToken = default);
+
+    /// <summary>Publica UN estado (text | image | video) desde la linea. <paramref name="content"/> es el texto o la
+    /// URL https publica del medio. <paramref name="audience"/> null = todos los contactos de la linea.</summary>
+    Task<LineSendResult> SendStatusAsync(Guid lineId, string type, string content, string? caption, string? backgroundColor, IReadOnlyList<string>? audience, CancellationToken cancellationToken = default);
+
     /// <summary>Envia una reaccion (emoji) al mensaje entrante identificado por externalId.</summary>
     Task<LineSendResult> SendReactionAsync(Guid lineId, string phone, string externalMessageId, string emoji, CancellationToken cancellationToken = default);
 
@@ -95,6 +103,9 @@ public sealed record LineConnectResult(bool Ok, string? QrBase64, string? Error)
 /// <summary>Resultado de un envio de mensaje de prueba. MessageId es el id real de WhatsApp
 /// devuelto por el provider (opcional; permite eliminar "para todos" desde la UI).</summary>
 public sealed record LineSendResult(bool Ok, string? Error, string? MessageId = null);
+
+/// <summary>Preparacion de una linea para publicar estados. Audience null = todos los contactos (allContacts).</summary>
+public sealed record LineStatusSession(bool Ok, string? Error, IReadOnlyList<string>? Audience = null, string? PublicBaseUrl = null);
 
 /// <summary>Contenido binario descargado de un mensaje entrante con adjunto.</summary>
 public sealed record InboundMediaResult(bool Ok, string? Base64, string? MimeType, string? FileName, string? Error);

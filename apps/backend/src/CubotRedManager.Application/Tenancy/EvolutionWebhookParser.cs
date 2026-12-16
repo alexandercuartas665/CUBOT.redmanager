@@ -16,6 +16,9 @@ public sealed record ParsedInbound(Guid TenantId, IngestMessageRequest Payload, 
 /// Un emoji vacio significa "quitar la reaccion".</summary>
 public sealed record ParsedReaction(Guid TenantId, string TargetExternalId, string Emoji);
 
+/// <summary>Una persona vio un estado publicado por la linea.</summary>
+public sealed record ParsedStatusView(Guid TenantId, Guid LineId, string MessageId, string ViewerJid, DateTimeOffset? ViewedAt);
+
 /// <summary>
 /// Traduce el payload crudo del webhook de Evolution (evento messages.upsert) a nuestro
 /// formato de ingesta. El tenant se deduce del nombre de instancia cubot_{tenant}_{linea}.
@@ -207,6 +210,46 @@ public static class EvolutionWebhookParser
         var targetId = rk.TryGetProperty("id", out var tid) && tid.ValueKind == JsonValueKind.String ? tid.GetString() : null;
         if (string.IsNullOrWhiteSpace(targetId)) { return null; }
         return new ParsedReaction(tenantId.Value, targetId!, emoji ?? string.Empty);
+    }
+
+    /// <summary>True si el evento es messages.update (acuses de entrega/lectura, no mensajes nuevos).</summary>
+    public static bool IsMessagesUpdate(JsonElement root)
+        => ReadString(root, "event") is { } ev && ev.Replace("_", ".").Equals("messages.update", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Vista de un estado propio. Evolution de serie no las reporta: las emite el parche de
+    /// deploy/evolution-patch como messages.update con remoteJid=status@broadcast, keyId=id del estado,
+    /// participant=quien lo vio y readTimestamp. La simple entrega no cuenta. Null si no es una vista.
+    /// </summary>
+    public static ParsedStatusView? ParseStatusView(JsonElement root)
+    {
+        if (!IsMessagesUpdate(root) || ReadString(root, "instance") is not { } instance) { return null; }
+        var (tenantId, lineId) = TenantAndLineFromInstance(instance);
+        if (tenantId is null || lineId is null) { return null; }
+
+        if (!root.TryGetProperty("data", out var data)) { return null; }
+        if (data.ValueKind == JsonValueKind.Array) { data = data.EnumerateArray().FirstOrDefault(); }
+        if (data.ValueKind != JsonValueKind.Object) { return null; }
+
+        var key = data.TryGetProperty("key", out var k) ? k : default;
+        var remoteJid = ReadString(data, "remoteJid") ?? ReadString(key, "remoteJid");
+        if (!string.Equals(remoteJid, "status@broadcast", StringComparison.OrdinalIgnoreCase)) { return null; }
+
+        var messageId = ReadString(data, "keyId") ?? ReadString(key, "id");
+        var viewer = ReadString(data, "participant") ?? ReadString(key, "participant");
+        if (string.IsNullOrWhiteSpace(messageId) || WhatsAppJid.NormalizePerson(viewer) is not { } viewerJid) { return null; }
+
+        DateTimeOffset? at = null;
+        if (data.TryGetProperty("readTimestamp", out var ts))
+        {
+            var secs = ts.ValueKind == JsonValueKind.Number && ts.TryGetInt64(out var n) ? n
+                : ts.ValueKind == JsonValueKind.String && long.TryParse(ts.GetString(), out var s) ? s : 0;
+            if (secs > 1_000_000_000_000) { secs /= 1000; } // vino en milisegundos
+            if (secs is > 0 and < 100_000_000_000) { at = DateTimeOffset.FromUnixTimeSeconds(secs); }
+        }
+        var status = (ReadString(data, "status") ?? string.Empty).ToUpperInvariant();
+        if (at is null && status is not ("READ" or "PLAYED")) { return null; }
+        return new ParsedStatusView(tenantId.Value, lineId.Value, messageId.Trim(), viewerJid, at);
     }
 
     // Instancia cubot_{tenant:N}_{linea:N} -> (tenant, linea opcional).

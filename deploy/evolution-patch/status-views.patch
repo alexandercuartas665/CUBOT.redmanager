@@ -1,0 +1,27 @@
+diff --git a/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts b/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts
+--- a/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts
++++ b/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts
+@@ -1929,6 +1929,23 @@ export class BaileysStartupService extends ChannelStartupService {
+               const remotesJidMap: Record<string, number> = {};
+ 
+               for (const event of payload) {
++                // CUBOT (ADR 0005): Evolution de serie descarta los acuses de status@broadcast. Las vistas de los
++                // estados PROPIOS llegan por aqui (receipt.userJid = quien lo vio): se reportan por webhook.
++                if (event.key?.remoteJid === 'status@broadcast' && event.receipt?.userJid) {
++                  const readTs = event.receipt.readTimestamp ?? event.receipt.playedTimestamp;
++                  if (readTs) {
++                    this.sendDataWebhook(Events.MESSAGES_UPDATE, {
++                      keyId: event.key.id,
++                      remoteJid: 'status@broadcast',
++                      fromMe: true,
++                      participant: event.receipt.userJid,
++                      status: event.receipt.playedTimestamp ? 'PLAYED' : 'READ',
++                      readTimestamp: Number(readTs),
++                      statusView: true,
++                      instanceId: this.instanceId,
++                    });
++                  }
++                }
+                 if (typeof event.key.remoteJid === 'string' && typeof event.receipt.readTimestamp === 'number') {
+                   remotesJidMap[event.key.remoteJid] = event.receipt.readTimestamp;
+                 }

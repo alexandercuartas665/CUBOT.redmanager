@@ -21,6 +21,9 @@ public sealed record EvolutionInstanceResult(bool Ok, string? QrBase64, string? 
 
 public sealed record EvolutionSendResult(bool Ok, string? Error);
 
+/// <summary>Resultado de publicar un estado. MessageId = key.id, con el que Evolution reporta las vistas.</summary>
+public sealed record EvolutionStatusResult(bool Ok, string? MessageId, string? Error);
+
 public sealed record EvolutionGroupInfo(string Jid, string Name, int? ParticipantCount);
 
 public sealed record EvolutionGroupsResult(bool Ok, IReadOnlyList<EvolutionGroupInfo> Groups, string? Error);
@@ -61,6 +64,14 @@ public interface IEvolutionApiClient
     Task<EvolutionSendResult> SendLocationAsync(string baseUrl, string apiKey, string instanceName, string phone, double latitude, double longitude, string? name, string? address, CancellationToken cancellationToken = default);
     Task<EvolutionSendResult> SendReactionAsync(string baseUrl, string apiKey, string instanceName, string remoteJid, string messageId, string emoji, CancellationToken cancellationToken = default);
     Task<EvolutionSendResult> SetWebhookAsync(string baseUrl, string apiKey, string instanceName, string webhookUrl, string token, CancellationToken cancellationToken = default);
+
+    /// <summary>Publica un estado (POST /message/sendStatus/{instance}). <paramref name="type"/>: text | image | video.
+    /// <paramref name="content"/>: el texto, o la URL https publica del medio (Evolution la descarga).
+    /// <paramref name="audience"/>: jids destino; null o vacio = todos los contactos de la linea.</summary>
+    Task<EvolutionStatusResult> SendStatusAsync(string baseUrl, string apiKey, string instanceName, string type, string content, string? caption, string? backgroundColor, IReadOnlyList<string>? audience, CancellationToken cancellationToken = default);
+
+    /// <summary>Jid del numero propio de la instancia (ownerJid); null si no se pudo leer.</summary>
+    Task<string?> GetOwnerJidAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default);
 
     /// <summary>Lista los grupos de WhatsApp de la instancia (dropdown de destinatarios de resumen).</summary>
     Task<EvolutionGroupsResult> FetchGroupsAsync(string baseUrl, string apiKey, string instanceName, CancellationToken cancellationToken = default);

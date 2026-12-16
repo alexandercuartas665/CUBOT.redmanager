@@ -67,6 +67,12 @@ if (psOpts.Enabled)
     builder.Services.AddHostedService<CubotRedManager.Web.BackgroundJobs.PublicationScheduleWorker>();
 }
 
+// Cola de publicacion del Estudio de contenido (ADR 0005). Apagable con MarketingPublish:Enabled=false.
+if (builder.Configuration.GetValue("MarketingPublish:Enabled", true))
+{
+    builder.Services.AddHostedService<CubotRedManager.Web.BackgroundJobs.MarketingPublishWorker>();
+}
+
 // AutoReply (Modulo 2.11). Worker que procesa comentarios pendientes segun la programacion
 // configurada por cuenta (Frequency + ActiveHoursMask + ActiveDaysOfWeekMask) y genera respuesta
 // via plantilla / IA segun Mode. Escribe AutoReplyJobLog para auditoria en la pagina de logs.
@@ -2619,6 +2625,7 @@ app.MapPost("/webhooks/evolution/{tenantId:guid}", async (
     HttpRequest request,
     IApplicationDbContext db,
     CubotRedManager.Application.Tenancy.IChatIngestService ingest,
+    CubotRedManager.Application.Marketing.IMarketingStatusViewRecorder statusViews,
     IAmbientTenantOverride tenantOverride,
     ILoggerFactory loggerFactory,
     CancellationToken ct) =>
@@ -2652,12 +2659,26 @@ app.MapPost("/webhooks/evolution/{tenantId:guid}", async (
     {
         rawBody = await reader.ReadToEndAsync(ct);
     }
-    log.LogInformation("Evolution webhook: body {Len} bytes, snippet: {Snippet}",
-        rawBody.Length, rawBody.Length > 800 ? rawBody.Substring(0, 800) + "..." : rawBody);
 
     System.Text.Json.JsonDocument doc;
     try { doc = System.Text.Json.JsonDocument.Parse(rawBody); }
     catch (Exception ex) { log.LogWarning(ex, "Evolution webhook: JSON invalido"); return Results.Ok(); }
+
+    // Acuses (messages.update): solo interesan las vistas de los estados publicados desde el Estudio.
+    // Van antes del log del body: son muchos y pueden traer el texto de un mensaje editado.
+    if (CubotRedManager.Application.Tenancy.EvolutionWebhookParser.IsMessagesUpdate(doc.RootElement))
+    {
+        CubotRedManager.Application.Tenancy.ParsedStatusView? view;
+        using (doc) { view = CubotRedManager.Application.Tenancy.EvolutionWebhookParser.ParseStatusView(doc.RootElement); }
+        if (view is null || view.TenantId != tenantId) { return Results.Ok(new { status = "ignored" }); }
+        tenantOverride.Set(tenantId, null);
+        var outcome = await statusViews.RegistrarAsync(view.LineId, view.MessageId, view.ViewerJid, view.ViewedAt, ct);
+        log.LogInformation("Evolution webhook: vista de estado {MessageId} -> {Outcome}", view.MessageId, outcome);
+        return Results.Ok(new { status = outcome.ToString() });
+    }
+
+    log.LogInformation("Evolution webhook: body {Len} bytes, snippet: {Snippet}",
+        rawBody.Length, rawBody.Length > 800 ? rawBody.Substring(0, 800) + "..." : rawBody);
 
     CubotRedManager.Application.Tenancy.ParsedInbound? parsed;
     CubotRedManager.Application.Tenancy.ParsedReaction? reaction;
